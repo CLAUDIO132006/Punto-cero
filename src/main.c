@@ -15011,9 +15011,10 @@ const char *net_last_error(void);                          /* texto del ultimo f
 #endif
 
 #define PI 3.14159265f
-#define HALF 30.0f
-#define MAXBOX 280
-#define MAXBOT 10
+static float arenaHalf = 30.0f; static int ngv = 60;      /* mitad del lado de la arena (30 m; 60 m en la isla) y celdas de la rejilla de navegacion */
+#define HALF arenaHalf
+#define MAXBOX 600
+#define MAXBOT 16
 
 /* Aviso de autoria: tambien queda dentro del ejecutable */
 static const char COPYRIGHT_NOTICE[] __attribute__((used)) = "PUNTO CERO - (C) 2026 LM STUDIOS - TODOS LOS DERECHOS RESERVADOS - PROHIBIDA SU COPIA Y REDISTRIBUCION CON OTRO NOMBRE";
@@ -15257,10 +15258,17 @@ static void addBoxY(float x, float z, float w, float d, float bot, float top, u3
 #ifndef MAPS_H
 #define MAPS_H
 
-#define NMAPS 9
+#define NMAPS 10
+#define MAP_ISLAND 9      /* ISLA SINIESTRA: solo se usa en Battle Royale (no sale en el selector de mapas) */
 typedef struct { float x, z; int up; } SpawnPt;      /* up = 1: aparece en el piso de arriba */
 typedef struct { const char *name; u32c floorA, floorB, sky; int np, nb; SpawnPt ps[8], bs[24]; } MapDef;      /* ps: puntos donde puede aparecer el jugador; bs: donde pueden aparecer los bots */
 static int curMap = 0;
+/* ---- ISLA SINIESTRA / Battle Royale: costa irregular (el mar rodea la isla) y estado de la zona ---- */
+static float coastR(float x, float z) { float a = atan2f(z, x); return 50.0f + 4.0f * sinf(a * 3 + 1.0f) + 2.5f * sinf(a * 5 + 2.0f) + 1.5f * sinf(a * 9); }      /* radio de la isla en la direccion de (x,z): 42 a 58 m */
+static int brOn;                                                    /* 1 = partida de Battle Royale */
+static float brCx, brCz, brR, brPhT, brFx, brFz, brFr, brTx, brTz, brTr, brDmgT; static int brPh, brShrink, brPlace, brTot;      /* zona: centro y radio actuales, fase, origen y destino del cierre */
+static const float BR_HOLD[6] = { 45, 35, 28, 22, 16, 12 }, BR_SHR[6] = { 28, 24, 20, 16, 12, 10 }, BR_END[6] = { 44, 32, 22, 13, 6, 2.5f };      /* espera y cierre de cada fase, radio al terminar */
+#define BR_BOTS 16
 
 /* ---- ayudas de construccion ---- */
 #define B(x, z, w, d, h, c) addBox((x), (z), (w), (d), (h), (c))
@@ -15466,7 +15474,52 @@ static void mapOffice(void) {
     addBoxY(-6.5f, -17, 2.0f, 1.0f, OF_F, OF_F + 1.0f, PLANT); addBoxY(6.5f, 17, 2.0f, 1.0f, OF_F, OF_F + 1.0f, PLANT); addBoxY(-8, 0, 1.0f, 3.0f, OF_F, OF_F + 0.8f, SOFA); addBoxY(8, 0, 1.0f, 3.0f, OF_F, OF_F + 0.8f, SOFA);
 }
 
-static void (*const MAP_BUILD[NMAPS])(void) = { mapBase, mapCity, mapIndustrial, mapWarehouse, mapBunker, mapDesert, mapComplex, mapField, mapOffice };
+/* 9: ISLA SINIESTRA (Battle Royale) - isla de selva oscura de ~100 m con templo en ruinas, faro, campamento militar, torres, avion estrellado, cabanas, muelle y cementerio */
+static void islTower(float x, float z, int dx, u32c wood, u32c wood2) {      /* torre de vigia con escalera (peldanos de 0,5 m) hacia el lado dx */
+    for (int s = 0; s < 5; s++) addBox(x + dx * (2.95f + 0.9f * (4 - s)), z, 0.9f, 2.4f, 0.5f * (s + 1), wood);
+    addBoxY(x, z, 5, 5, 2.6f, 3.0f, wood);
+    for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) addBox(x + a * 2.2f, z + b * 2.2f, 0.6f, 0.6f, 2.6f, wood2);
+    addBoxY(x, z - 2.4f, 5, 0.2f, 3.0f, 4.0f, wood2); addBoxY(x, z + 2.4f, 5, 0.2f, 3.0f, 4.0f, wood2); addBoxY(x - dx * 2.4f, z, 0.2f, 5, 3.0f, 4.0f, wood2);
+}
+static void mapIsland(void) {
+    const u32c STONE = RGBA(98, 100, 94, 255), MOSS = RGBA(66, 88, 62, 255), DARK = RGBA(54, 48, 46, 255), WOOD = RGBA(110, 80, 52, 255), WOOD2 = RGBA(84, 60, 40, 255), TRUNK = RGBA(70, 50, 36, 255);
+    const u32c LEAF = RGBA(30, 70, 38, 255), LEAF2 = RGBA(42, 92, 48, 255), ROCK = RGBA(112, 110, 104, 255), TENT = RGBA(92, 100, 70, 255), MET = RGBA(122, 128, 130, 255), RED = RGBA(158, 48, 44, 255), WHITE = RGBA(218, 214, 204, 255), PLANE = RGBA(146, 152, 146, 255);
+    static const float KEEP[][3] = { {0,0,15}, {0,-33,8}, {29,6,11}, {20,-10,8}, {-22,14,8}, {-27,-22,10}, {-30,24,7}, {-12,34,7}, {14,32,7}, {0,40,6}, {26,-24,8} };
+    /* templo central en ruinas: recinto con cuatro entradas, altar con brasa roja, pilares y muros caidos */
+    room(0, 0, 18, 18, 5.0f, STONE, 1 | 2 | 4 | 8, 0);
+    B(0, 0, 3, 3, 1.1f, DARK); B(0, 0, 1, 1, 2.0f, RED);
+    for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) B(a * 5, b * 5, 1.2f, 1.2f, 5.0f, MOSS);
+    B(-14, -6, 0.8f, 6, 2.2f, STONE); B(13, 7, 0.8f, 7, 1.8f, STONE); B(8, -13, 6, 0.8f, 2.0f, STONE); B(-9, 14, 7, 0.8f, 1.6f, STONE);
+    /* faro al norte */
+    B(0, -33, 7, 7, 1.0f, STONE); B(0, -33, 4, 4, 14.0f, WHITE); addBoxY(0, -33, 4.2f, 4.2f, 6.0f, 8.0f, RED); addBoxY(0, -33, 6, 6, 14.0f, 15.0f, DARK); B(6, -30, 4, 3, 2.6f, MET);
+    /* campamento militar al este: tiendas, cajas y camion */
+    B(26, 0, 5, 4, 2.4f, TENT); B(34, 3, 5, 4, 2.4f, TENT); B(26, 10, 4, 5, 2.4f, TENT);
+    B(31, 11, 1.6f, 1.6f, 1.4f, WOOD); B(32.8f, 11, 1.6f, 1.6f, 1.4f, WOOD); B(31.8f, 11, 1.4f, 1.4f, 2.6f, WOOD2); B(30, -5, 7, 3, 2.4f, MET); B(33, -5, 2.4f, 3, 3.0f, MET);
+    islTower(22, -10, -1, WOOD, WOOD2); islTower(-22, 14, 1, WOOD, WOOD2);
+    /* avion estrellado al noroeste */
+    B(-26, -22, 12, 2.8f, 2.6f, PLANE); B(-27, -22, 3, 14, 1.0f, PLANE); B(-32.3f, -22, 1.4f, 0.5f, 4.0f, PLANE); B(-33, -21.5f, 3, 6, 0.7f, PLANE);
+    /* cabanas del pantano y muelle al sur */
+    room(-30, 24, 8, 6, 3.2f, WOOD, 1 | 8, 0); room(-12, 34, 7, 6, 3.0f, WOOD2, 1 | 2, 1); room(14, 32, 7, 6, 3.0f, WOOD, 1 | 4, 0);
+    B(0, 41, 2.4f, 12, 0.35f, WOOD); B(4.5f, 44, 3, 8, 1.0f, RED); B(-3, 44, 0.5f, 0.5f, 1.4f, WOOD2); B(3, 44, 0.5f, 0.5f, 1.4f, WOOD2);
+    /* cementerio al noreste */
+    for (int i = 0; i < 6; i++) B(21 + i * 3.0f, -26 + (i & 1) * 3.0f, 1.0f, 0.4f, 1.4f, STONE);
+    B(26, -22, 6, 0.6f, 1.6f, STONE);
+    /* rocas y selva (posiciones pseudoaleatorias fijas, fuera de las construcciones y dentro de la costa) */
+    unsigned int sd = 20261130u; int rocks = 0, trees = 0;
+    for (int n = 0; n < 900 && (rocks < 26 || trees < 120); n++) {
+        sd = sd * 1664525u + 1013904223u; float fa = (sd >> 8) / 16777216.0f;
+        sd = sd * 1664525u + 1013904223u; float fr = (sd >> 8) / 16777216.0f;
+        sd = sd * 1664525u + 1013904223u; float fs = (sd >> 8) / 16777216.0f;
+        float a = fa * 6.2832f, r = 5.0f + fr * 43.0f, x = cosf(a) * r, z = sinf(a) * r;
+        if (r > coastR(x, z) - 5.0f) continue;
+        int bad = 0; for (int k = 0; k < 11; k++) { float dx = x - KEEP[k][0], dz = z - KEEP[k][1]; if (dx * dx + dz * dz < KEEP[k][2] * KEEP[k][2]) bad = 1; }
+        if (bad) continue;
+        if (n & 1) { if (rocks >= 26) continue; rocks++; B(x, z, 2.0f + fs * 2.2f, 2.0f + fr * 1.6f, 1.0f + fs * 1.6f, ROCK); }
+        else { if (trees >= 120) continue; trees++; B(x, z, 0.8f, 0.8f, 3.6f, TRUNK); addBoxY(x, z, 3.4f + fs * 1.2f, 3.4f + fs * 1.2f, 3.6f, 6.2f, (n & 2) ? LEAF : LEAF2); }
+    }
+}
+
+static void (*const MAP_BUILD[NMAPS])(void) = { mapBase, mapCity, mapIndustrial, mapWarehouse, mapBunker, mapDesert, mapComplex, mapField, mapOffice, mapIsland };
 
 #define SP(x, z) { (x), (z), 0 }
 #define SPU(x, z) { (x), (z), 1 }
@@ -15493,6 +15546,8 @@ static const MapDef MAPS[NMAPS] = {
      SP(-24.0f,0.0f), SP(24.0f,0.0f), SP(0.0f,-20.5f), SP(0.0f,20.5f),                                                                                        /* pasillos y vestibulo */
      SPU(-23.5f,-10.5f), SPU(-14.5f,-10.5f), SPU(14.5f,-10.5f), SPU(23.5f,-10.5f), SPU(-23.5f,10.5f), SPU(-14.5f,10.5f), SPU(14.5f,10.5f), SPU(23.5f,10.5f),   /* planta alta: los ocho despachos */
      SPU(-24.0f,0.0f), SPU(24.0f,0.0f), SPU(0.0f,-19.0f), SPU(0.0f,19.0f) } },
+ { "ISLA SINIESTRA", RGBA(48, 66, 42, 255), RGBA(55, 76, 48, 255), RGBA(112, 116, 134, 255), 3, 2,
+   { SP(0.0f,-40.0f), SP(40.0f,0.0f), SP(-40.0f,0.0f) }, { SP(0.0f,40.0f), SP(-40.0f,10.0f) } },
 };
 #define SKY (MAPS[curMap].sky)
 #endif
@@ -15502,6 +15557,7 @@ static const MapDef MAPS[NMAPS] = {
 static void gridBuild(void); static int gridOk;
 static void buildWorld(void) {
     nbox = 0; mapF = 0; nNavLk = 0; gridOk = 0;
+    arenaHalf = (curMap == MAP_ISLAND) ? 60.0f : 30.0f; ngv = (int)(arenaHalf * 2);      /* la isla es de 120 x 120 m */
     MAP_BUILD[curMap]();
     gridBuild();
     navBuildPending = 1;
@@ -15511,9 +15567,9 @@ static void buildWorld(void) {
 /* Rejilla espacial de cajas (celdas de 4 m): groundAt/blockedAt solo revisan las cajas de su celda en vez de todas (la IA de los bots las llama cientos de veces por cuadro).
  * Cada caja se anota en todas las celdas que toca ensanchada 1,6 m, asi que sirve para radios de cuerpo de hasta 1,6 m. */
 #define GRID_C 4.0f
-#define GRID_N 18
-static short gridS[GRID_N * GRID_N + 1], gridI[8000];
-static int gridCell(float v) { int i = (int)floorf((v + 36.0f) / GRID_C); return i < 0 ? 0 : (i >= GRID_N ? GRID_N - 1 : i); }
+#define GRID_N 36
+static short gridS[GRID_N * GRID_N + 1], gridI[16000];
+static int gridCell(float v) { int i = (int)floorf((v + arenaHalf + 6.0f) / GRID_C); return i < 0 ? 0 : (i >= GRID_N ? GRID_N - 1 : i); }
 static void gridBuild(void) {
     static short cnt[GRID_N * GRID_N]; int tot = 0; gridOk = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -15523,7 +15579,7 @@ static void gridBuild(void) {
             const Box *b = &boxes[k]; int i0 = gridCell(b->x0 - 1.6f), i1 = gridCell(b->x1 + 1.6f), j0 = gridCell(b->z0 - 1.6f), j1 = gridCell(b->z1 + 1.6f);
             for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) { int c = j * GRID_N + i; if (pass == 1) gridI[gridS[c] + cnt[c]] = (short)k; cnt[c]++; tot++; }
         }
-        if (pass == 0 && tot > 8000) return;      /* no cabe: se usa el recorrido completo */
+        if (pass == 0 && tot > 16000) return;      /* no cabe: se usa el recorrido completo */
         tot = 0;
     }
     gridOk = 1;
@@ -15538,6 +15594,7 @@ static float groundAt(float x, float z, float feet, float r) {
     return g;
 }
 static int blockedAt(float x, float z, float feet, float r) {
+    if (curMap == MAP_ISLAND && x * x + z * z > 1600.0f) { float cr = coastR(x, z) - 0.8f - r; if (x * x + z * z > cr * cr) return 1; }      /* el mar: no se puede pasar de la costa */
     int c0 = gridCell(z) * GRID_N + gridCell(x), n = gridOk ? gridS[c0 + 1] - gridS[c0] : nbox;
     for (int q = 0; q < n; q++) {
         Box *b = &boxes[gridOk ? gridI[gridS[c0] + q] : q];
@@ -15595,12 +15652,13 @@ static int hasLOS(const float *a, const float *b) {
 }
 /* ---------- Navegacion: cuadricula de 1 m, BFS de 8 vecinos, componente principal.
  * Con dos pisos (mapF > 0) hay dos capas de celdas (nodo = capa * NN + celda); las escaleras unen una celda de abajo con una de arriba. ---------- */
-#define NG 60
+#define NG ngv
 #define NN (NG * NG)
 #define NLV 2
-static unsigned char navB[NN * NLV];
-static short navComp[NN * NLV], navMain = 0;
-static short navPar[NN * NLV], navQ[NN * NLV];
+#define NNMAX (120 * 120)
+static unsigned char navB[NNMAX * NLV];
+static short navComp[NNMAX * NLV], navMain = 0;
+static short navPar[NNMAX * NLV], navQ[NNMAX * NLV];
 static int navCellOf(float x, float z) { int i = (int)(x + HALF), j = (int)(z + HALF); i = i < 0 ? 0 : (i >= NG ? NG - 1 : i); j = j < 0 ? 0 : (j >= NG ? NG - 1 : j); return j * NG + i; }
 static void navCenter(int c, float *x, float *z) { c %= NN; *x = (c % NG) - HALF + 0.5f; *z = (c / NG) - HALF + 0.5f; }
 static int navLinkOf(int u) { for (int k = 0; k < nNavLk; k++) { int a = navCellOf(navLk[k][0], navLk[k][1]), b = NN + navCellOf(navLk[k][2], navLk[k][3]); if (u == a) return b; if (u == b) return a; } return -1; }
@@ -15911,7 +15969,8 @@ static void vbox(float cx, float cy, float cz, float hw, float hh, float hd, u32
 }
 
 static void drawFloor(void) {
-    for (int i = 0; i < 12; i++) for (int j = 0; j < 12; j++) {
+    int nt = (int)(HALF * 0.4f);
+    for (int i = 0; i < nt; i++) for (int j = 0; j < nt; j++) {
         float x0 = -HALF + i * 5, z0 = -HALF + j * 5;
         if (!sphereVis(x0 + 2.5f, 0, z0 + 2.5f, 3.6f)) continue;
         if (ocHidden(x0, 0, z0, x0 + 5, 0, z0 + 5)) continue;
@@ -15927,11 +15986,29 @@ static void drawFloor(void) {
             continue;
         }
         u32c base = ((i + j) & 1) ? MAPS[curMap].floorB : MAPS[curMap].floorA;
+        if (curMap == MAP_ISLAND) {      /* mar fuera de la costa, franja de arena en la orilla y selva dentro */
+            float cx = x0 + 2.5f, cz = z0 + 2.5f, rr = sqrtf(cx * cx + cz * cz), cr = coastR(cx, cz);
+            if (rr > cr + 1.0f) base = ((i + j) & 1) ? RGBA(34, 64, 86, 255) : RGBA(40, 74, 98, 255);
+            else if (rr > cr - 6.0f) base = ((i + j) & 1) ? RGBA(176, 160, 118, 255) : RGBA(166, 150, 110, 255);
+        }
         V v[4]; float px[4] = { x0, x0 + 5, x0 + 5, x0 }, pz[4] = { z0, z0, z0 + 5, z0 + 5 };
         for (int k = 0; k < 4; k++) {
             toView(px[k], 0, pz[k], &v[k].x, &v[k].y, &v[k].z);
             fogColor(base, 1.0f, dist, &v[k].r, &v[k].g, &v[k].b);
         }
+        emitPoly(v, 4, 0);
+    }
+}
+
+static void drawZone(void) {      /* muro rojo de la zona de Battle Royale: 48 paneles de 14 m de alto */
+    if (!brOn) return;
+    const int NS = 48; const float h = 14.0f;
+    for (int i = 0; i < NS; i++) {
+        float a0 = i * 6.2832f / NS, a1 = (i + 1) * 6.2832f / NS, x0 = brCx + cosf(a0) * brR, z0 = brCz + sinf(a0) * brR, x1 = brCx + cosf(a1) * brR, z1 = brCz + sinf(a1) * brR;
+        float mx = (x0 + x1) * .5f, mz = (z0 + z1) * .5f, dx = mx - camX, dz = mz - camZ, dist = sqrtf(dx * dx + dz * dz);
+        if (!sphereVis(mx, h * .5f, mz, h * .5f + brR * 3.2f / NS + 1.0f)) continue;
+        float px[4] = { x0, x1, x1, x0 }, py[4] = { 0, 0, h, h }, pz[4] = { z0, z1, z1, z0 }; V v[4]; u32c col = (i & 1) ? RGBA(214, 46, 52, 255) : RGBA(150, 30, 40, 255);
+        for (int k = 0; k < 4; k++) { toView(px[k], py[k], pz[k], &v[k].x, &v[k].y, &v[k].z); fogColor(col, k < 2 ? 0.6f : 1.0f, dist * 0.6f, &v[k].r, &v[k].g, &v[k].b); }
         emitPoly(v, 4, 0);
     }
 }
@@ -15981,7 +16058,7 @@ static const Weapon W[5] = {
 enum { M_MENU, M_SETTINGS, M_PLAYING, M_ROUNDEND, M_PAUSE, M_END, M_OPTIONS, M_MP_MENU, M_MP_LOBBY, M_KEYS, M_CODE, M_LAB };
 typedef struct { float x, y, z, vx, vy, vz, yaw, pitch, hp; int alive, ground; float noise, bob, cr; int crWant; int prone; } Player;      /* cr: 0 de pie, 1 agachado, PRONE_CR acostado; prone: esta acostado */
 static Rig pRig; static int pFired;      /* animacion del jugador (tercera persona) */
-typedef struct { float x, z, yaw, hp; int alive, state, burst; float react, fireCD, pause, strafe, strafeT, wx, wz, lkx, lkz, lost, timer, dead, step, walk, mv; int remote, wep, shots; float tx, ty, tz, tyaw, py, pitch; Rig rg; float cr, aimW, hitT, coverX, coverZ, coverT, peekT, px, pz, rlT; int crWant, cov, fireEv, rl, prone, proneP; short path[48]; int pn, pi; float pgx, pgz, repT, stuck; int dummy, unused; float armor, plateT; int plates, plating; float hearT; int lkl, wl, pgl; float dirT, skipT; int dirOk; float aiT, cmx, cmz, cspd, cface; int aiInit, lod, team, tgt; float shotT, tgT; } Bot;      /* team: 0 enemigo, 1 aliado; tgt: objetivo (-1 jugador, >=0 bot, -2 ninguno); shotT: tiempo desde su ultimo disparo; tgT: tiempo hasta reelegir objetivo */      /* AI LOD: aiT = tiempo desde la ultima decision; cmx/cmz/cspd/cface = ultima direccion, velocidad y orientacion decididas */   /* lkl/wl/pgl: piso (0/1) de la ultima posicion conocida, del destino de patrulla y del camino; dummy: soldado quieto del modo secreto; unused: ranura libre */
+typedef struct { float x, z, yaw, hp; int alive, state, burst; float react, fireCD, pause, strafe, strafeT, wx, wz, lkx, lkz, lost, timer, dead, step, walk, mv; int remote, wep, shots; float tx, ty, tz, tyaw, py, pitch; Rig rg; float cr, aimW, hitT, coverX, coverZ, coverT, peekT, px, pz, rlT; int crWant, cov, fireEv, rl, prone, proneP; short path[48]; int pn, pi; float pgx, pgz, repT, stuck; int dummy, unused; float armor, plateT; int plates, plating; float hearT; int lkl, wl, pgl; float dirT, skipT; int dirOk; float aiT, cmx, cmz, cspd, cface; int aiInit, lod, team, tgt; float shotT, tgT, brT; int fac; } Bot;      /* team: 0 enemigo, 1 aliado; tgt: objetivo (-1 jugador, >=0 bot, -2 ninguno); shotT: tiempo desde su ultimo disparo; tgT: tiempo hasta reelegir objetivo */      /* AI LOD: aiT = tiempo desde la ultima decision; cmx/cmz/cspd/cface = ultima direccion, velocidad y orientacion decididas */   /* lkl/wl/pgl: piso (0/1) de la ultima posicion conocida, del destino de patrulla y del camino; dummy: soldado quieto del modo secreto; unused: ranura libre */
 
 #define PRONE_CR 2.17f      /* valor de "cr" acostado: la camara queda a ~0,5 m y la caja de impacto a ~0,45 m (las formulas de altura ya usan cr) */
 static Player P;
@@ -16097,6 +16174,7 @@ static void pushFeed(const char *s) {
 
 static void botWander(Bot *b) {      /* nuevo destino de patrulla (con dos pisos, a veces arriba) */
     int l = (mapF > 0 && (rand() & 1)); freeSpotL(-HALF + 2, HALF - 2, l, &b->wx, &b->wz); b->wl = l;
+    if (brOn) for (int k = 0; k < 10 && (b->wx - brCx) * (b->wx - brCx) + (b->wz - brCz) * (b->wz - brCz) > brR * brR * 0.64f; k++) freeSpotL(brCz - brR, brCz + brR, 0, &b->wx, &b->wz);      /* Battle Royale: patrullan dentro de la zona */
 }
 static void allySpawnPos(Bot *b, int k) {      /* los aliados aparecen a tu lado y un poco detras (a los lados y atras, mirando como tu) */
     float rx = cosf(P.yaw), rz = -sinf(P.yaw), fx = -sinf(P.yaw), fz = -cosf(P.yaw);
@@ -16184,7 +16262,42 @@ static void startRound(void) {
     char b[40]; snprintf(b, 40, "RONDA %d", roundNo);
     { char c[48]; snprintf(c, 48, "%d CONTRA %d: ELIMINA AL EQUIPO ENEMIGO", allyTotal() + 1, enemyTotal()); setBanner(b, c, 2.2f); }
 }
+static void brPlacePlayer(void) {      /* aparece en la orilla de la isla, mirando al centro */
+    float a = rndf(0, 6.2832f);
+    for (int k = 0; k < 40; k++) { float r = coastR(cosf(a), sinf(a)) - 5.0f - k * 0.8f, x = cosf(a) * r, z = sinf(a) * r; if (!blockedAt(x, z, 0, 0.6f)) { P.x = x; P.z = z; break; } a += 0.3f; }
+    P.yaw = atan2f(P.x, P.z);
+}
+static void brSpawnBots(void) {      /* 16 soldados repartidos por la isla, lejos de ti y entre si, cada uno por su cuenta */
+    nbots = BR_BOTS;
+    for (int i = 0; i < nbots; i++) {
+        Bot *b = &bots[i]; memset(b, 0, sizeof(*b)); float x = 0, z = 0; int ok = 0;
+        for (int t = 0; t < 80 && !ok; t++) {
+            float a = rndf(0, 6.2832f), r = rndf(6, 44); x = cosf(a) * r; z = sinf(a) * r;
+            ok = !blockedAt(x, z, 0, 0.6f) && navOk(x, z) && (x - P.x) * (x - P.x) + (z - P.z) * (z - P.z) > 14.0f * 14.0f;
+            for (int j = 0; j < i && ok; j++) if ((bots[j].x - x) * (bots[j].x - x) + (bots[j].z - z) * (bots[j].z - z) < 10.0f * 10.0f) ok = 0;
+        }
+        if (!ok) navCenter(navSnap(x, z), &x, &z);
+        b->x = x; b->z = z; b->py = 0; b->team = 0; b->fac = i + 2;
+        b->hp = DIFF_HP[S.diff]; b->alive = 1; b->state = BS_PATROL; b->yaw = rndf(0, 6.28f);
+#ifdef PS2_ONLINE
+        b->armor = PLATE_HP * PLATE_N; b->plates = PLATE_STOCK;
+#endif
+        b->strafe = (rand() & 1) ? 1 : -1; b->strafeT = 1; b->fireCD = 0.5f; b->wep = botPickWep(i);
+        botWander(b); b->pn = 0;
+    }
+}
+static void startBR(void) {
+    brOn = 1; curMap = MAP_ISLAND; buildWorld(); sandbox = 0;
+    scoreMe = scoreBots = 0; roundNo = 1; kills = heads = deaths = 0; damageTaken = 0;
+    memset(feed, 0, sizeof(feed)); memset(feedT, 0, sizeof(feedT));
+    memset(&P, 0, sizeof(P)); memset(&pRig, 0, sizeof(pRig)); brPlacePlayer(); P.hp = 100; P.alive = 1; P.ground = 1;
+    brCx = brCz = 0; brR = 56.0f; brPh = 0; brPhT = 0; brShrink = 0; brDmgT = 0;
+    brSpawnBots(); brTot = nbots + 1; brPlace = 1;
+    resetAmmo(); freeze = 2.4f; afterT = 0; mode = M_PLAYING; hurtT = 0;
+    setBanner("BATTLE ROYALE", "ULTIMO EN PIE GANA   LA ZONA SE CIERRA", 3.0f);
+}
 static void startMatch(void) {
+    brOn = 0;
     if (curMap != S.map) { curMap = S.map; buildWorld(); }
     scoreMe = scoreBots = 0; roundNo = 1; kills = heads = deaths = 0; damageTaken = 0;
     memset(feed, 0, sizeof(feed)); memset(feedT, 0, sizeof(feedT));
@@ -16195,8 +16308,14 @@ static void endRound(int won) {
     if (won) { scoreMe++; snd_play(SND_WIN, 0.8f); setBanner("RONDA GANADA", "ELIMINASTE AL EQUIPO ENEMIGO", 2.8f); }
     else { scoreBots++; snd_play(SND_LOSE, 0.6f); setBanner("RONDA PERDIDA", "TU EQUIPO FUE ELIMINADO", 2.8f); }
 }
+static void brEnd(int won) {      /* fin del Battle Royale: ganas si eres el ultimo vivo */
+    mode = M_ROUNDEND; afterT = 3.0f; brPlace = won ? 1 : aliveBots() + 1;
+    if (won) { scoreMe = ROUNDS(); snd_play(SND_WIN, 0.8f); setBanner("VICTORIA", "ERES EL ULTIMO EN PIE", 2.8f); }
+    else { scoreBots = ROUNDS(); snd_play(SND_LOSE, 0.6f); setBanner("ELIMINADO", "FIN DE LA PARTIDA", 2.8f); }
+}
 static void checkRoundEnd(void) {      /* gana tu equipo si no queda ningun enemigo; pierde si caes tu y todos tus aliados */
     if (mode != M_PLAYING || sandbox || netMode) return;
+    if (brOn) { if (!P.alive) brEnd(0); else if (aliveBots() == 0) brEnd(1); return; }
     if (enemyAlive() == 0) endRound(1);
     else if (!P.alive && allyAlive() == 0) endRound(0);
 }
@@ -16251,7 +16370,7 @@ static void damageBot(Bot *b, float dmg, int head) {
         b->alive = 0; b->dead = 0;
         snd_play3d(SND_DEATH0 + (rand() & 1), b->x, b->z, 1.3f);
         if (b->team == 1) pushFeed("ALIADO CAIDO");                                    /* un aliado: no cuenta como baja tuya */
-        else if (gByBot) pushFeed("BAJA ALIADA");                                      /* un aliado elimino a un enemigo */
+        else if (gByBot) pushFeed(brOn ? "ELIMINADO" : "BAJA ALIADA");                                      /* un aliado elimino a un enemigo */
         else { kills++; if (head) heads++; pushFeed(head ? "BAJA - CABEZA" : "BAJA"); }
         checkRoundEnd();
     }
@@ -16273,6 +16392,41 @@ static void hurtPlayer(float d) {
     if (P.hp <= 0) { P.hp = 0; P.alive = 0; pRig.deadKind = rand() % 3; snd_play(SND_PDEATH, 1.0f); deaths++; pushFeed("TE ELIMINARON"); if (!netMode) { if (mode == M_PLAYING && allyAlive() > 0 && enemyAlive() > 0) setBanner("ELIMINADO", "OBSERVANDO A TU EQUIPO", 2.5f); checkRoundEnd(); } }
 }
 
+static void brUpdate(float dt) {      /* zona: espera, cierre, dano fuera de ella y empuje de los soldados hacia dentro */
+    if (!brOn || mode != M_PLAYING || freeze > 0) return;
+    brPhT += dt;
+    if (brPh < 6) {
+        if (!brShrink) {
+            if (brPhT >= BR_HOLD[brPh]) {
+                brShrink = 1; brPhT = 0; brFx = brCx; brFz = brCz; brFr = brR;
+                float nr = BR_END[brPh], mx = (brFr - nr) * 0.8f, a = rndf(0, 6.2832f), d = rndf(0, mx);
+                brTx = brFx + cosf(a) * d; brTz = brFz + sinf(a) * d; brTr = nr;
+                setBanner("LA ZONA SE CIERRA", "VE HACIA EL CENTRO", 2.5f);
+            }
+        } else {
+            float k = clampf(brPhT / BR_SHR[brPh], 0, 1);
+            brCx = lerpf(brFx, brTx, k); brCz = lerpf(brFz, brTz, k); brR = lerpf(brFr, brTr, k);
+            if (k >= 1) { brShrink = 0; brPhT = 0; brPh++; }
+        }
+    }
+    for (int i = 0; i < nbots; i++) {      /* los soldados fuera de la zona buscan un punto dentro */
+        Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy) continue;
+        b->brT -= dt; float dx = b->x - brCx, dz = b->z - brCz;
+        if (b->brT <= 0 && dx * dx + dz * dz > (brR - 1.5f) * (brR - 1.5f) && (b->state == BS_PATROL || b->state == BS_SEARCH)) {
+            float a = rndf(0, 6.2832f), r = rndf(0, brR * 0.5f); b->brT = 1.5f;
+            navCenter(navSnap(brCx + cosf(a) * r, brCz + sinf(a) * r), &b->wx, &b->wz); b->wl = 0; b->pn = 0; b->state = BS_PATROL;
+        }
+    }
+    brDmgT += dt;
+    if (brDmgT >= 0.5f) {      /* fuera de la zona: dano cada medio segundo, mas fuerte en cada fase */
+        brDmgT = 0; float dm = (1.0f + 1.2f * (brPh > 5 ? 5 : brPh)) * 0.5f;
+        if (P.alive && (P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz) > brR * brR) hurtPlayer(dm * 2.0f);
+        for (int i = 0; i < nbots; i++) {
+            Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy) continue;
+            if ((b->x - brCx) * (b->x - brCx) + (b->z - brCz) * (b->z - brCz) > brR * brR) { b->hp -= dm * 2.0f; if (b->hp <= 0) { b->hp = 0.001f; b->armor = 0; gByBot = 1; gAtkX = b->x; gAtkZ = b->z; damageBot(b, 1.0f, 0); gByBot = 0; } }
+        }
+    }
+}
 static void startReload(void) {
     if (wReload > 0 || ammoMag[wsel] >= W[wsel].mag || ammoRes[wsel] <= 0 || wSwap > 0) return;
     wReload = W[wsel].reload; snd_play(SND_RELOAD, 0.8f);
@@ -17155,6 +17309,7 @@ static void labSpawn(void) {
     snd_play(SND_TICK, 0.8f);
 }
 static void labStart(void) {
+    brOn = 0;
     if (curMap != S.map) { curMap = S.map; buildWorld(); }
     sandbox = 1; nbots = MAXBOT; roundNo = 1; scoreMe = scoreBots = 0; kills = heads = deaths = 0; damageTaken = 0;
     memset(feed, 0, sizeof(feed)); memset(feedT, 0, sizeof(feedT));
@@ -17164,7 +17319,7 @@ static void labStart(void) {
     labSpawn();
 }
 static void labSet(int i, int dir) {
-    if (i == 1) { S.map = (S.map + dir + NMAPS) % NMAPS; curMap = S.map; buildWorld(); }
+    if (i == 1) { S.map = (S.map + dir + NMAPS - 1) % (NMAPS - 1); curMap = S.map; buildWorld(); }
     else if (i == 2) S.skin = (S.skin + dir + 4) % 4;
     snd_play(SND_TICK, 0.6f);
 }
@@ -17486,10 +17641,11 @@ static void botTgtFill(int tg, BTgt *o, float ex, float ey, float ez) {
         o->x = P.x; o->z = P.z; o->y = P.y; o->cr = P.cr; o->noise = tg == -1 ? P.noise : 0.0f; o->eye[0] = ex; o->eye[1] = ey; o->eye[2] = ez;
     }
 }
+static int facOf(const Bot *b) { return brOn ? b->fac : b->team; }      /* en Battle Royale cada soldado es su propio bando */
 static int botTgtValid(const Bot *b, int tg) {
     if (tg == -1) return b->team == 0 && P.alive;
     if (tg < 0 || tg >= nbots) return 0;
-    const Bot *t = &bots[tg]; return t->alive && !t->remote && !t->dummy && t->team != b->team;
+    const Bot *t = &bots[tg]; return t->alive && !t->remote && !t->dummy && facOf(t) != facOf(b);
 }
 static int botTgtPick(const Bot *b, int self, int useLos, float ex, float ey, float ez) {
     int best = -2, bestVis = -1; float bd = 1e18f, from[3] = { b->x, b->py + 1.55f, b->z };
@@ -20212,6 +20368,11 @@ static void drawHud(void) {
         drawTextC(SW * 0.5f, my * 0.7f, t * 1.0f, "CAMPO DE PRUEBAS", RGBA(224, 128, 58, 255));
         snprintf(buf, 64, "SOLDADOS %d   BAJAS %d", aliveBots(), kills); drawTextC(SW * 0.5f, my * 0.7f + 10 * t, t * 0.8f, buf, RGBA(143, 160, 166, 255));
         drawTextC(SW * 0.5f, my * 0.7f + 19 * t, t * 0.65f, LAB_HINT, RGBA(143, 160, 166, 255));
+    } else if (brOn) {
+        snprintf(buf, 64, "BATTLE ROYALE   VIVOS %d", aliveBots() + (P.alive ? 1 : 0)); drawTextC(SW * 0.5f, my * 0.7f, t * 1.0f, buf, RGBA(232, 236, 233, 255));
+        { float zd = sqrtf((P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz)); int out = zd > brR, secs = brPh >= 6 ? 0 : (int)((brShrink ? BR_SHR[brPh] : BR_HOLD[brPh]) - brPhT);
+          snprintf(buf, 64, brPh >= 6 ? "ZONA FINAL" : (brShrink ? "ZONA CERRANDOSE  %d S" : "ZONA SE CIERRA EN %d S"), secs < 0 ? 0 : secs); drawTextC(SW * 0.5f, my * 0.7f + 10 * t, t * 0.9f, buf, brShrink ? RGBA(224, 128, 58, 255) : RGBA(91, 180, 214, 255));
+          snprintf(buf, 64, "%s   CENTRO A %d M", out ? "FUERA DE LA ZONA" : "DENTRO DE LA ZONA", (int)zd); drawTextC(SW * 0.5f, my * 0.7f + 19 * t, t * 0.7f, buf, out ? RGBA(229, 72, 77, 255) : RGBA(111, 207, 151, 255)); }
     } else {
     snprintf(buf, 64, "RONDA %d", roundNo); drawTextC(SW * 0.5f, my * 0.7f, t * 1.0f, buf, RGBA(232, 236, 233, 255));
     if (netMode) {
@@ -20302,7 +20463,7 @@ static void changeSetting(int i, int dir) {
     case 6: S.invertY = !S.invertY; break;
     case 7: S.cross = (S.cross + dir + 5) % 5; break;
     case 10: S.cam = !S.cam; break;
-    case 11: S.map = (S.map + dir + NMAPS) % NMAPS; if (settingsFrom == M_MENU) { curMap = S.map; buildWorld(); } break;
+    case 11: S.map = (S.map + dir + NMAPS - 1) % (NMAPS - 1); if (settingsFrom == M_MENU) { curMap = S.map; buildWorld(); } break;
     case 9: S.skin = (S.skin + dir + 4) % 4; break;
     case 8: S.volume = (int)clampf((float)(S.volume + dir), 0, 10); snd_volume(S.volume); break;
     case 12: S.interp = !S.interp; break;
@@ -20395,7 +20556,7 @@ static void cfgLoad(void) {
         else if (ceq(key, "volume")) S.volume = clampi(x, 0, 10);
         else if (ceq(key, "skin")) S.skin = clampi(x, 0, 3);
         else if (ceq(key, "cam")) S.cam = x != 0;
-        else if (ceq(key, "map")) S.map = clampi(x, 0, NMAPS - 1);
+        else if (ceq(key, "map")) S.map = clampi(x, 0, NMAPS - 2);
         else if (ceq(key, "res")) vidCur.res = clampi(x, 0, 4);
         else if (ceq(key, "bright")) vidCur.bright = clampi(x, 0, 100);
         else if (ceq(key, "full")) vidCur.full = x != 0;
@@ -20620,6 +20781,7 @@ void game_frame(const Pad *pd, float dt) {
             P.hp = 100;
         }
         updateBots(dt, canAct);
+        brUpdate(dt);
         PF(PF_AI);
 #ifdef PS2_ONLINE
         bfUpdateNades(dt); if (!interpOn) { bfUpdateFx(dt); goreUpdate(dt); }
@@ -20702,6 +20864,7 @@ void game_frame(const Pad *pd, float dt) {
         }
 #endif
     } else if (mode == M_MENU) {
+        brOn = 0; if (curMap != S.map) { curMap = S.map; buildWorld(); }      /* al volver de Battle Royale se reconstruye el mapa elegido */
         if (pd->pressed & B_SELECT) { mode = M_CODE; codePos = 0; memset(codeD, 0, sizeof codeD); codeBad = 0; sel = 0; snd_play(SND_TICK, 0.8f); }      /* SELECT: pide el codigo secreto */
 #ifdef PC_ONLINE
         orbit += dt * 0.08f; menuNav(pd, MAIN_N);
@@ -20715,8 +20878,8 @@ void game_frame(const Pad *pd, float dt) {
             }
         }
 #else
-        orbit += dt * 0.08f; menuNav(pd, 2);
-        if (pd->pressed & B_CROSS) { if (sel == 0) startMatch(); else { settingsFrom = M_MENU; mode = M_SETTINGS; sel = 0; } }
+        orbit += dt * 0.08f; menuNav(pd, 3);
+        if (pd->pressed & B_CROSS) { if (sel == 0) startMatch(); else if (sel == 1) startBR(); else { settingsFrom = M_MENU; mode = M_SETTINGS; sel = 0; } }
 #endif
     } else if (mode == M_CODE) {
         orbit += dt * 0.08f; if (codeBad > 0) codeBad -= dt;
@@ -20867,6 +21030,7 @@ void game_frame(const Pad *pd, float dt) {
     occBuild();
     PF(PF_OCCL);
     drawFloor();
+    drawZone();
     PF(PF_FLOOR);
     for (int i = 0; i < nbox; i++) {
         Box *b = &boxes[i];
@@ -20894,8 +21058,8 @@ void game_frame(const Pad *pd, float dt) {
         for (int i = 0; i < MAIN_N; i++) it[i] = all[MAIN_ACT[i]];
         drawList(it, NULL, MAIN_N, SH * 0.46f);
 #else
-        const char *it[] = { "PARTIDA RAPIDA", "CONFIGURACION" };
-        drawList(it, NULL, 2, SH * 0.52f);
+        const char *it[] = { "PARTIDA RAPIDA", "BATTLE ROYALE", "CONFIGURACION" };
+        drawList(it, NULL, 3, SH * 0.5f);
 #endif
         drawTextC(SW * 0.5f, SH * 0.9f - 6 * t, t * 0.7f, "ARRIBA/ABAJO MOVER   X ACEPTAR", RGBA(143, 160, 166, 255));
     } else if (mode == M_CODE) {
@@ -20944,7 +21108,7 @@ void game_frame(const Pad *pd, float dt) {
     } else if (mode == M_END) {
         int won = scoreMe >= ROUNDS(); char b[48];
         drawMenuBg(); drawTextC(SW * 0.5f, SH * 0.12f, t * 4.5f, won ? "VICTORIA" : "DERROTA", won ? RGBA(111, 207, 151, 255) : RGBA(229, 72, 77, 255));
-        snprintf(b, 48, "MARCADOR %d - %d", scoreMe, scoreBots); drawTextC(SW * 0.5f, SH * 0.12f + 40 * t, t * 1.2f, b, RGBA(232, 236, 233, 255));
+        if (brOn) snprintf(b, 48, "PUESTO %d DE %d", brPlace, brTot); else snprintf(b, 48, "MARCADOR %d - %d", scoreMe, scoreBots); drawTextC(SW * 0.5f, SH * 0.12f + 40 * t, t * 1.2f, b, RGBA(232, 236, 233, 255));
         snprintf(b, 48, "BAJAS %d   CABEZAS %d   MUERTES %d", kills, heads, deaths); drawTextC(SW * 0.5f, SH * 0.12f + 56 * t, t * 0.9f, b, RGBA(143, 160, 166, 255));
         snprintf(b, 48, "DANO RECIBIDO %d", (int)damageTaken); drawTextC(SW * 0.5f, SH * 0.12f + 68 * t, t * 0.9f, b, RGBA(143, 160, 166, 255));
 #ifdef PC_ONLINE
