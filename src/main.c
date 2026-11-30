@@ -59,9 +59,11 @@ void snd_mix(short *out, int frames);                 /* mezcla `frames` pares L
 #define PI 3.14159265f
 #define MAXLEN (SND_RATE * 2)
 
-typedef struct { short *data; int len; } Sample;
+typedef struct { short *data; int len; int half; } Sample;       /* half = 1: guardado a 22050 Hz (la mitad de memoria); el mezclador lo reproduce a media velocidad */
 static Sample samples[SND_COUNT];
-static float work[MAXLEN], dry[MAXLEN], echo[MAXLEN];
+static unsigned mixClock;                                          /* cuadros de audio mezclados desde el inicio (reloj del sistema de sonido) */
+/* Buffers del sintetizador de respaldo: solo existen mientras se sintetiza (antes eran 1,4 MB fijos en RAM durante todo el juego). */
+static float *work, *dry, *echo, *combB;
 static unsigned rngs = 0x1badf00d;
 
 static float nz(void) { rngs ^= rngs << 13; rngs ^= rngs >> 17; rngs ^= rngs << 5; return (rngs & 0xFFFF) / 32768.0f - 1.0f; }
@@ -108,7 +110,7 @@ static void reverb(float *b, int n, float fb, float wet) {
     static const int D[3] = { 1301, 1783, 2503 };
     memcpy(dry, b, sizeof(float) * n);
     memset(echo, 0, sizeof(float) * n);
-    static float comb[MAXLEN];
+    float *comb = combB;
     for (int k = 0; k < 3; k++) {
         for (int i = 0; i < n; i++) {
             float v = dry[i] + (i >= D[k] ? comb[i - D[k]] * fb : 0);
@@ -174,7 +176,7 @@ static void gen_click(int id, float f, float peak) {
     store(id, work, n, peak);
 }
 
-void snd_synth(void) {
+static void snd_synth_body(void) {
     /* Pistola (tipo USP/Glock): seco, nitido, cola corta. */
     gen_gun(SND_PISTOL, 0.50f, 190, 70, 0.060f, 0.55f, 0.050f, 0.012f, 1.0f, 0.55f, 0.16f, 0.42f, 0.8f, 0.85f);
     /* Rifle (tipo AK-47): cuerpo mas grueso, mucho medio grave, eco de sala. */
@@ -250,6 +252,13 @@ void snd_synth(void) {
       layer_noise(work, n, 0.03f, 0.90f, 0.28f, 0.62f, 0.25f, 0.20f);      /* aire agudo al principio */
       reverb(work, n, 0.45f, 0.8f);
       store(SND_SMOKE, work, n, 0.8f); }
+}
+
+void snd_synth(void) {      /* reserva los buffers de trabajo, sintetiza y los libera */
+    work = (float *)malloc(sizeof(float) * MAXLEN); dry = (float *)malloc(sizeof(float) * MAXLEN);
+    echo = (float *)malloc(sizeof(float) * MAXLEN); combB = (float *)malloc(sizeof(float) * MAXLEN);
+    if (work && dry && echo && combB) snd_synth_body();
+    free(work); free(dry); free(echo); free(combB); work = dry = echo = combB = 0;
 }
 
 const char *const snd_names[SND_COUNT] = {
@@ -2906,7 +2915,7 @@ static const char M4A1_B64[] =
  * la cola entra con un fundido de 12 ms. */
 #define BURST_N 39202
 #define BURST_LA 19604
-static short burstBuf[BURST_N];
+static short burstBuf[BURST_N / 2];       /* 22050 Hz: la mitad de memoria */
 static const char BURST_B64[] =
 "AADy/+H/zP+6/6r/oP+d/5n/mf+T/4L/cf9h/1f/Vv9a/1v/SP8l/wP/3P7R/u7+AP8p/17/ZP99/5j/kv+W/3z/aP9X/xT/Af///uz+"
 "8v4F/zH/Kf8n/y7/IP9T/y7/B/9Y/2H/UP91/8f/BwDQ/6//1v/V/8r/mf9l/3X/Xv9L/1L/UP+c/5//s//e/6v/9//3/wgASQBTAN0A"
@@ -3412,7 +3421,7 @@ static const char BURST_B64[] =
 "SgvK/BADZAu3DFgNiwxHDXgLdAeHAGr7pgTmBdn8VAGIB+kPDBWlDFMKMhCXGHkegh1aHNocSRu1F7gYKx4CI68iox10H6QkqiBQHRYj"
 "3CczJzIpvC8vNKE0eTPoMxozLS8lLp0uuSr3JxgwDTXfLSYtCC8eK8slmhuaEw==";
 #define BURSTEND_N 14994
-static short burstEndBuf[BURSTEND_N];
+static short burstEndBuf[BURSTEND_N / 2];
 static const char BURSTEND_B64[] =
 "AAAAAAAAAAAAAAAAAAAAAAAA//////////8AAP///////wAAAQABAAEAAwAJAAsABgACAAMACAATAB0AIQAoADUATQBnAGQAVABUAFcA"
 "dACtAM8A8wAmAU4BkgHZAQcCIQIoAjcC8AGHAXkBUgH8AKMAYQCSAM4AzQAMAUYBPAFvAQwCtwICA/kC1wLPAukC5wLxApAC2QEZAvoB"
@@ -4355,7 +4364,7 @@ static const char ESC_B64[] =
 /* Sonidos de las placas: recorte de warzone-plating.mp3 en 5 partes. Cada parte es PCM 16 bits mono a 22050 Hz (little-endian, base64) y se pasa
  * a 44100 Hz al cargar. Orden de la secuencia: abrir el chaleco -> meter placa 1 / 2 / 3 -> cerrar el chaleco. */
 #define PL_OPEN_N 45116
-static short pl_openBuf[PL_OPEN_N];
+/* pl_openBuf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char PL_OPEN_B64[] =
     "AAACAAEA/v8BAAQA/f/+//X/+f8GAAQAAQAVABIAGgBAABQA2v/n/+H/vv8VAGsAPgAFAND/uv+z/+X/8f/W//b/4/+h/67/UQCW"
     "AEUAQwCoAIwA5P/z//z/u//d//7/bf9m/8T/3v+n/5P/1v8eAPD/4v/2ACcBSwCg/6T/0/8DAKAAmADl/9b/4P/F/+n/t//h/1sA"
@@ -4960,7 +4969,7 @@ static const char PL_OPEN_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 #define PL_INS0_N 49748
-static short pl_ins0Buf[PL_INS0_N];
+/* pl_ins0Buf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char PL_INS0_B64[] =
     "AAAAAAEABAAHAAoACAAQABAAAAAGAPv/AAATAAUAFgAXABsAKgAhAB0AFAAOAPn/4f8HAOT/6f8XAB0AOAAsADoAHgADAO3/4P/j"
     "//X/yf+a/8v/0/+r/83/u/+0/6v/pP8XALz/7f8wAAoANgARAFgAWQCfAOUArgCXAFIAIgAVADIAEgBx/47/0P/t/wEAs/+B/7f/"
@@ -5627,7 +5636,7 @@ static const char PL_INS0_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 #define PL_INS1_N 49704
-static short pl_ins1Buf[PL_INS1_N];
+/* pl_ins1Buf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char PL_INS1_B64[] =
     "AAABAAAAAAD+////BAAOAAwA/P/6//z/AgDq//H/9f/x/wUA//8IAAIAAAAAAO//1P/W/+X/z//l/97/AgAHAP7/LAAsAD4ARQA3"
     "ADoAAgALAAAAGgAvAB4AMQDT/7j/hv++/5H/qf+g/4r/oP9//5D/gv+b/4b/jv+6/8H/IADE/7f/BwDx/xQAKgAlAG0AmgAXACMA"
@@ -6293,7 +6302,7 @@ static const char PL_INS1_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 #define PL_INS2_N 49744
-static short pl_ins2Buf[PL_INS2_N];
+/* pl_ins2Buf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char PL_INS2_B64[] =
     "AAD//wAA/v/8//X/+v/4/+z/7v/m/+P/4P/n/+b/7//s/97/7//r//D/8f/m//H/AAAMACAAJgAtADUA9v/+//r/7f8hAAEA/P8e"
     "ACIAWgAwADUAUQAeACIA6P8RAO//tv8WADgATAAcAGgAXgACANr/sP8AAOf/hv99/6H/4P/N/9D/qf9F/4D/h/8qAP7/4f9AAPX/"
@@ -6960,7 +6969,7 @@ static const char PL_INS2_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAA==";
 #define PL_CLOSE_N 38500
-static short pl_closeBuf[PL_CLOSE_N];
+/* pl_closeBuf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char PL_CLOSE_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AP///////////////////////////////////////////v/+//7//v/9//3//f/9//3//f/9//3//f/+//3//P/9//z//P/8//v/"
@@ -7477,7 +7486,7 @@ static const char PL_CLOSE_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 #define SX_ARMOR_N 35280
-static short sx_armorBuf[SX_ARMOR_N];
+/* sx_armorBuf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char SX_ARMOR_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -8069,7 +8078,7 @@ static const char SX_ARMOR_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 /* Decodifica un sonido incrustado (base64 de PCM 16 bits mono 44100 Hz, little-endian) y lo instala en la ranura `id`. No depende de assets/sounds. */
 #define INSP_N 257984
-static short inspBuf[INSP_N];
+/* inspBuf: se decodifica al primer uso (carga diferida) y se libera al dejar de usarse */
 static const char INSP_B64[] =
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -11522,7 +11531,7 @@ static void sx_install(int id, short *buf, int n, const char *b64) {
     if (k == n * 2) { samples[id].data = buf; samples[id].len = n; }
 }
 /* Igual que sx_install, pero el sonido incrustado esta a 22050 Hz: se decodifica en la mitad del buffer y se expande a 44100 Hz (interpolacion lineal, en el sitio). */
-static void sx_install2x(int id, short *buf, int n, const char *b64) {
+static void sx_install2x(int id, short *buf, int n, const char *b64) {   /* sonido a 22050 Hz: se guarda tal cual (n/2 muestras) y el mezclador lo toca a media velocidad */
     int h = n / 2; unsigned char *out = (unsigned char *)buf; int k = 0, acc = 0, bits = 0;
     for (const char *p = b64; *p && k < h * 2; p++) {
         int c = *p, v = (c >= 'A' && c <= 'Z') ? c - 'A' : (c >= 'a' && c <= 'z') ? c - 'a' + 26 : (c >= '0' && c <= '9') ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
@@ -11531,8 +11540,26 @@ static void sx_install2x(int id, short *buf, int n, const char *b64) {
         if (bits >= 8) { bits -= 8; out[k++] = (unsigned char)((acc >> bits) & 255); acc &= 0xFFFF; }
     }
     if (k != h * 2) return;
-    for (int i = h - 1; i >= 0; i--) { int a = buf[i], b = i + 1 < h ? buf[i + 1] : a; buf[2 * i + 1] = (short)((a + b) / 2); buf[2 * i] = (short)a; }
-    samples[id].data = buf; samples[id].len = n;
+    samples[id].data = buf; samples[id].len = h; samples[id].half = 1;
+}
+/* Carga diferida: sonidos grandes o poco usados (inspeccion, placas, armadura rota). Se decodifican la primera vez que suenan y se liberan tras 40 s sin usarse. */
+typedef struct { int id, n, half; const char *b64; short *buf; unsigned last; } Lazy;
+static Lazy lazy[8]; static int nlazy;
+static void lazy_reg(int id, int n, int half, const char *b64) { if (nlazy < 8) { Lazy *z = &lazy[nlazy++]; z->id = id; z->n = n; z->half = half; z->b64 = b64; z->buf = 0; z->last = 0; } }
+static int lazy_find(int id) { for (int i = 0; i < nlazy; i++) if (lazy[i].id == id) return i; return -1; }
+static int lazy_load(int id) {
+    int i = lazy_find(id); if (i < 0 || lazy[i].buf) return 0;
+    Lazy *z = &lazy[i]; short *b = (short *)malloc((size_t)z->n * 2); if (!b) return 0;
+    unsigned char *out = (unsigned char *)b; int k = 0, acc = 0, bits = 0, want = z->n * 2;
+    for (const char *p = z->b64; *p && k < want; p++) {
+        int c = *p, v = (c >= 'A' && c <= 'Z') ? c - 'A' : (c >= 'a' && c <= 'z') ? c - 'a' + 26 : (c >= '0' && c <= '9') ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        if (v < 0) continue;
+        acc = (acc << 6) | v; bits += 6;
+        if (bits >= 8) { bits -= 8; out[k++] = (unsigned char)((acc >> bits) & 255); acc &= 0xFFFF; }
+    }
+    if (k != want) { free(b); return 0; }
+    z->buf = b; z->last = mixClock; samples[id].data = b; samples[id].len = z->n; samples[id].half = z->half;
+    return 1;
 }
 static void pv70_install(void) {
     unsigned char *out = (unsigned char *)pv70Buf; int n = 0, acc = 0, bits = 0;
@@ -11547,55 +11574,99 @@ static void pv70_install(void) {
 
 int snd_gen(void) {
     int loaded = 0, len, rate;
-    for (int i = 0; i < SND_COUNT; i++) {
+    for (int i = 0; i < SND_COUNT; i++) {           /* .wav incrustados: se usan sin copiarlos (el puntero apunta dentro del propio archivo) */
         const SndAsset *a = find_asset(snd_names[i]); const short *w;
-        if (a && (w = wav_parse(a->data, a->size, &len, &rate)) && rate == SND_RATE) { samples[i].data = (short *)w; samples[i].len = len; loaded++; }
-    }
-    if (loaded < SND_COUNT) {          /* respaldo: si falta algun archivo, se sintetiza ese sonido */
-        Sample keep[SND_COUNT]; memcpy(keep, samples, sizeof(keep)); memset(samples, 0, sizeof(samples));
-        snd_synth();
-        for (int i = 0; i < SND_COUNT; i++) if (keep[i].data) samples[i] = keep[i];
+        if (a && (w = wav_parse(a->data, a->size, &len, &rate)) && rate == SND_RATE) { samples[i].data = (short *)w; samples[i].len = len; samples[i].half = 0; loaded++; }
     }
     { const SndAsset *a = find_asset("musica_menu.wav"); const short *w;
       if (a && (w = wav_parse(a->data, a->size, &len, &rate))) { musData = w; musLen = len; musRate = rate; } }
     pv70_install();
-    sx_install2x(SND_BURST, burstBuf, BURST_N, BURST_B64);
+    sx_install2x(SND_BURST, burstBuf, BURST_N, BURST_B64);                    /* rafaga de la M4A1 (22050 Hz) */
     sx_install2x(SND_BURSTEND, burstEndBuf, BURSTEND_N, BURSTEND_B64);
     sx_install(SND_RIFLE, m4a1Buf, M4A1_N, M4A1_B64);                         /* disparo de la M4A1 */
     sx_install(SND_SHOTGUN, escBuf, ESC_N, ESC_B64);                          /* disparo de la escopeta */
     sx_install(SND_AK, akShotBuf, AKS_N, AKS_B64);                            /* AK-47: disparo suelto */
     sx_install(SND_AKBURST, akBurstBuf, AKR_N, AKR_B64);                      /* AK-47: rafaga (bucle), 44100 Hz */
-    sx_install2x(SND_INSPECT, inspBuf, INSP_N, INSP_B64);                     /* inspeccion del fusil: 22050 Hz */
     sx_install(SND_AKEND, akEndBuf, AKF_N, AKF_B64);                          /* AK-47: cola al soltar, 44100 Hz */
-    sx_install2x(SND_PLATING, pl_openBuf, PL_OPEN_N, PL_OPEN_B64);              /* sonidos de las placas: incrustados en el ejecutable */
-    sx_install2x(SND_PLATE_INS0, pl_ins0Buf, PL_INS0_N, PL_INS0_B64);
-    sx_install2x(SND_PLATE_INS1, pl_ins1Buf, PL_INS1_N, PL_INS1_B64);
-    sx_install2x(SND_PLATE_INS2, pl_ins2Buf, PL_INS2_N, PL_INS2_B64);
-    sx_install2x(SND_PLATE_CLOSE, pl_closeBuf, PL_CLOSE_N, PL_CLOSE_B64);
-    sx_install(SND_ARMORBREAK, sx_armorBuf, SX_ARMOR_N, SX_ARMOR_B64);
+    lazy_reg(SND_INSPECT, INSP_N / 2, 1, INSP_B64);                           /* carga diferida: inspeccion del fusil, placas y armadura rota */
+    lazy_reg(SND_PLATING, PL_OPEN_N / 2, 1, PL_OPEN_B64);
+    lazy_reg(SND_PLATE_INS0, PL_INS0_N / 2, 1, PL_INS0_B64);
+    lazy_reg(SND_PLATE_INS1, PL_INS1_N / 2, 1, PL_INS1_B64);
+    lazy_reg(SND_PLATE_INS2, PL_INS2_N / 2, 1, PL_INS2_B64);
+    lazy_reg(SND_PLATE_CLOSE, PL_CLOSE_N / 2, 1, PL_CLOSE_B64);
+    lazy_reg(SND_ARMORBREAK, SX_ARMOR_N, 0, SX_ARMOR_B64);
+    for (int i = 0; i < nlazy; i++) samples[lazy[i].id].data = 0;              /* las .wav incrustadas de esos ids no se usan: mandan las de carga diferida */
+    int missing = 0;
+    for (int i = 0; i < SND_COUNT; i++) if (!samples[i].data && lazy_find(i) < 0) missing++;
+    if (missing) {         /* respaldo: solo si falta algun sonido se sintetiza (y lo sintetizado que sobra se libera: antes se perdia) */
+        Sample keep[SND_COUNT]; memcpy(keep, samples, sizeof(keep)); memset(samples, 0, sizeof(samples));
+        snd_synth();
+        for (int i = 0; i < SND_COUNT; i++) if (keep[i].data || lazy_find(i) >= 0) { if (samples[i].data) free(samples[i].data); samples[i] = keep[i]; }
+    }
     return loaded;
 }
 
-/* ---------- Mezclador ---------- */
-typedef struct { const short *s; int len; float pos, rate, vl, vr, lpk, lp, g, fd; int on, loopA, loopB; } Voice;   /* loopA/loopB: bucle (0 = sin bucle); fd: desvanecimiento por muestra */
-#define NVOICE 20
+/* ---------- Mezclador ----------
+ * Mezcla por software en la EE (44100 Hz, estereo, 16 bits) y la manda a audsrv. Cambios de esta version:
+ *  - 16 voces como maximo, con PRIORIDAD: si no hay voz libre solo se corta la menos importante (prioridad x volumen) y un sonido menos importante que todos se descarta.
+ *  - Sin repeticiones inutiles: limite de copias simultaneas por sonido y separacion minima entre copias iguales (cinco bots disparando a la vez suenan como el mas cercano, no como cinco pistolas).
+ *  - Mezcla por bloques (cada voz recorre su bloque de una vez), sin filtro cuando no hace falta y sin temporizadores por muestra.
+ *  - Sonido 3D barato: seno/coseno del oyente una sola vez por cuadro, descarte por distancia antes de hacer raices, paneo estereo, atenuacion y apagado de agudos (y algo de volumen) para lo que queda detras. */
+typedef struct { const short *s; int len; float pos, rate, vl, vr, lpk, lp, g, fd; int on, loopA, loopB, id; float loud; } Voice;   /* loopA/loopB: bucle (0 = sin bucle); fd: desvanecimiento por muestra; loud: vl+vr */
+#define NVOICE 16
+#define MIXBLK 256
 static Voice voices[NVOICE];
-static float master = 0.7f, lisX, lisZ, lisYaw;
+static float master = 0.7f, lisX, lisZ, lisYaw, lisC = 1.0f, lisS = 0.0f;
+static unsigned lastT[SND_COUNT]; static float lastLoud[SND_COUNT]; static int lastInit;
+
+/* Prioridad (mayor = mas importante), copias simultaneas maximas y separacion minima entre copias iguales (ms) de cada sonido */
+static const unsigned char SND_PRIO[SND_COUNT] = {
+    [SND_PISTOL] = 8, [SND_RIFLE] = 8, [SND_SHOTGUN] = 9, [SND_BOTSHOT] = 7, [SND_HIT] = 6, [SND_HEAD] = 7, [SND_DEATH0] = 6, [SND_DEATH1] = 6, [SND_HURT] = 8,
+    [SND_RELOAD] = 5, [SND_EMPTY] = 4, [SND_STEP] = 6, [SND_TICK] = 3, [SND_WIN] = 9, [SND_LOSE] = 9, [SND_PDEATH] = 9,
+    [SND_BOOM] = 10, [SND_PIN] = 6, [SND_BOUNCE] = 5, [SND_PLATING] = 5, [SND_ARMORBREAK] = 6,
+    [SND_PLATE_INS0] = 5, [SND_PLATE_INS1] = 5, [SND_PLATE_INS2] = 5, [SND_PLATE_CLOSE] = 5,
+    [SND_BURST] = 12, [SND_BURSTEND] = 8, [SND_SMOKE] = 6, [SND_INSPECT] = 3, [SND_AK] = 8, [SND_AKBURST] = 12, [SND_AKEND] = 8 };
+static const unsigned char SND_MAXDUP[SND_COUNT] = {
+    [SND_PISTOL] = 4, [SND_RIFLE] = 3, [SND_SHOTGUN] = 3, [SND_BOTSHOT] = 4, [SND_HIT] = 3, [SND_HEAD] = 2, [SND_DEATH0] = 2, [SND_DEATH1] = 2, [SND_HURT] = 2,
+    [SND_RELOAD] = 2, [SND_EMPTY] = 2, [SND_STEP] = 4, [SND_TICK] = 2, [SND_WIN] = 1, [SND_LOSE] = 1, [SND_PDEATH] = 1,
+    [SND_BOOM] = 3, [SND_PIN] = 2, [SND_BOUNCE] = 3, [SND_PLATING] = 1, [SND_ARMORBREAK] = 2,
+    [SND_PLATE_INS0] = 1, [SND_PLATE_INS1] = 1, [SND_PLATE_INS2] = 1, [SND_PLATE_CLOSE] = 1,
+    [SND_BURST] = 2, [SND_BURSTEND] = 2, [SND_SMOKE] = 3, [SND_INSPECT] = 1, [SND_AK] = 3, [SND_AKBURST] = 2, [SND_AKEND] = 2 };
+static const unsigned char SND_GAP[SND_COUNT] = {
+    [SND_PISTOL] = 25, [SND_RIFLE] = 25, [SND_SHOTGUN] = 30, [SND_BOTSHOT] = 30, [SND_HIT] = 30, [SND_HEAD] = 30, [SND_DEATH0] = 60, [SND_DEATH1] = 60, [SND_HURT] = 80,
+    [SND_STEP] = 40, [SND_BOUNCE] = 40, [SND_BOOM] = 60, [SND_AK] = 25 };
 
 void snd_volume(int level) { master = snd_clampf(level / 10.0f, 0, 1) * 0.9f; }
-void snd_listener(float x, float z, float yaw) { lisX = x; lisZ = z; lisYaw = yaw; }
+void snd_listener(float x, float z, float yaw) { lisX = x; lisZ = z; lisYaw = yaw; lisC = cosf(yaw); lisS = sinf(yaw); }
 
 static int start(int id, float vl, float vr, float lpk, float rate) {
-    if (id < 0 || id >= SND_COUNT || !samples[id].data) return -1;
-    int slot = -1; float oldest = 1e30f;
-    for (int i = 0; i < NVOICE; i++) {
-        if (!voices[i].on) { slot = i; break; }
-        float left = (float)voices[i].len - voices[i].pos;
-        if (left < oldest) { oldest = left; slot = i; }
+    if (id < 0 || id >= SND_COUNT) return -1;
+    if (!samples[id].data && !lazy_load(id)) return -1;
+    if (!lastInit) { for (int i = 0; i < SND_COUNT; i++) lastT[i] = (unsigned)0 - 1000000u; lastInit = 1; }
+    float loud = vl + vr;
+    unsigned gap = (unsigned)SND_GAP[id] * 44u;
+    if (gap && mixClock - lastT[id] < gap && loud <= lastLoud[id] * 1.5f) return -1;      /* el mismo sonido casi a la vez: solo cuenta si es bastante mas cercano */
+    int slot = -1, cnt = 0, same = -1; float sameMin = 1e30f;
+    for (int i = 0; i < NVOICE; i++) if (voices[i].on && voices[i].id == id) { cnt++; if (voices[i].loud < sameMin) { sameMin = voices[i].loud; same = i; } }
+    int maxd = SND_MAXDUP[id] ? SND_MAXDUP[id] : 4;
+    if (cnt >= maxd) { if (loud > sameMin * 0.8f) slot = same; else return -1; }          /* demasiadas copias: reemplaza a la mas floja o se descarta */
+    if (slot < 0) {
+        for (int i = 0; i < NVOICE; i++) if (!voices[i].on) { slot = i; break; }
+        if (slot < 0) {                                                                       /* sin voz libre: se corta la de menor prioridad x volumen x lo que le queda */
+            float best = 1e30f, score = loud * (float)SND_PRIO[id];
+            for (int i = 0; i < NVOICE; i++) {
+                const Voice *w = &voices[i];
+                float left = w->loopB ? 1.0f : 1.0f - w->pos / (float)w->len, sc = w->loud * (float)SND_PRIO[w->id] * (0.35f + 0.65f * left) * (w->fd > 0 ? 0.3f : 1.0f);
+                if (sc < best) { best = sc; slot = i; }
+            }
+            if (score <= best) return -1;                                                     /* el nuevo es menos importante que todos: no suena */
+        }
     }
     Voice *v = &voices[slot];
-    v->s = samples[id].data; v->len = samples[id].len; v->pos = 0; v->rate = rate;
-    v->vl = vl; v->vr = vr; v->lpk = lpk; v->lp = 0; v->g = 1; v->fd = 0; v->loopA = v->loopB = 0; v->on = 1;
+    v->s = samples[id].data; v->len = samples[id].len; v->pos = 0; v->rate = rate * (samples[id].half ? 0.5f : 1.0f);
+    v->vl = vl; v->vr = vr; v->lpk = lpk; v->lp = 0; v->g = 1; v->fd = 0; v->loopA = v->loopB = 0; v->on = 1; v->id = id; v->loud = loud;
+    lastT[id] = mixClock; lastLoud[id] = loud;
+    { int li = lazy_find(id); if (li >= 0) lazy[li].last = mixClock; }
     return slot;
 }
 static float jitter(void) { return 1.0f + nz() * 0.04f; }
@@ -11606,7 +11677,7 @@ void snd_burst_shot(float vol) {
     if (burstV >= 0 && voices[burstV].on && voices[burstV].fd == 0 && voices[burstV].s == samples[SND_BURST].data) return;
     if (!samples[SND_BURST].data) { snd_play(SND_RIFLE, vol); return; }
     burstV = start(SND_BURST, vol * 0.7071f, vol * 0.7071f, 1.0f, 1.0f);
-    if (burstV >= 0) { voices[burstV].loopA = BURST_LA; voices[burstV].loopB = samples[SND_BURST].len - 2; }
+    if (burstV >= 0) { voices[burstV].loopA = samples[SND_BURST].half ? BURST_LA / 2 : BURST_LA; voices[burstV].loopB = samples[SND_BURST].len - 2; }
 }
 static int akV = -1; static float akHold;
 void snd_ak_shot(float vol) {
@@ -11635,46 +11706,76 @@ static void burstRelease(void) {
 }
 void snd_play(int id, float vol) { start(id, vol * 0.7071f, vol * 0.7071f, 1.0f, jitter()); }
 
+#define SND_RANGE 120.0f      /* mas lejos que esto no se oye: ni siquiera se calcula */
 void snd_play3d(int id, float x, float z, float vol) {
-    float dx = x - lisX, dz = z - lisZ, dist = sqrtf(dx * dx + dz * dz);
+    float dx = x - lisX, dz = z - lisZ, d2 = dx * dx + dz * dz;
+    if (d2 > SND_RANGE * SND_RANGE) return;
+    float dist = sqrtf(d2);
     float g = vol / (1.0f + dist * 0.09f);
-    if (g < 0.01f) return;
-    float side = dist > 0.3f ? (dx * cosf(lisYaw) - dz * sinf(lisYaw)) / dist : 0; /* +1 = derecha */
+    if (g < 0.015f) return;
+    float inv = dist > 0.3f ? 1.0f / dist : 0.0f;
+    float side = (dx * lisC - dz * lisS) * inv;                         /* +1 = derecha */
+    float fwd = -(dx * lisS + dz * lisC) * inv, behind = fwd < 0 ? -fwd : 0.0f;   /* fwd < 0: la fuente esta detras del jugador */
     float pan = snd_clampf(side, -1, 1) * 0.85f;
+    g *= 1.0f - 0.18f * behind;
     float vl = g * sqrtf((1 - pan) * 0.5f), vr = g * sqrtf((1 + pan) * 0.5f);
-    float lpk = 1.0f - snd_clampf(dist / 55.0f, 0, 1) * 0.88f; /* lo lejano suena apagado */
+    float lpk = (1.0f - snd_clampf(dist / 55.0f, 0, 1) * 0.88f) * (1.0f - 0.30f * behind);   /* lo lejano y lo de atras suena mas apagado */
     start(id, vl, vr, lpk, jitter());
 }
 
-void snd_mix(short *out, int frames) {
-    for (int f = 0; f < frames; f++) {
-        float l = 0, r = 0;
-        if (burstHold > 0) { burstHold -= 1.0f / SND_RATE; if (burstHold <= 0) burstRelease(); }
-        if (akHold > 0) { akHold -= 1.0f / SND_RATE; if (akHold <= 0) akRelease(); }
-        for (int i = 0; i < NVOICE; i++) {
-            Voice *v = &voices[i]; if (!v->on) continue;
-            if (v->loopB && v->pos >= (float)v->loopB) v->pos -= (float)(v->loopB - v->loopA);
-            int p = (int)v->pos; float fr = v->pos - p;
-            if (p >= v->len - 1) { v->on = 0; continue; }
-            float s = (v->s[p] + (v->s[p + 1] - v->s[p]) * fr) * (1.0f / 32768.0f);
-            v->lp += v->lpk * (s - v->lp); s = v->lp;
-            if (v->fd > 0) { v->g -= v->fd; if (v->g <= 0) { v->on = 0; continue; } s *= v->g; }
-            l += s * v->vl; r += s * v->vr; v->pos += v->rate;
+/* libera los sonidos de carga diferida que llevan 40 s sin usarse (y que ninguna voz esta tocando) */
+static void lazy_idle(void) {
+    for (int i = 0; i < nlazy; i++) {
+        Lazy *z = &lazy[i]; if (!z->buf || mixClock - z->last < (unsigned)SND_RATE * 40u) continue;
+        int busy = 0; for (int k = 0; k < NVOICE; k++) if (voices[k].on && voices[k].s == z->buf) busy = 1;
+        if (busy) continue;
+        samples[z->id].data = 0; samples[z->id].len = 0; free(z->buf); z->buf = 0;
+    }
+}
+
+static void mixBlock(short *out, int n) {
+    float L[MIXBLK], R[MIXBLK];
+    for (int i = 0; i < n; i++) { L[i] = 0; R[i] = 0; }
+    float dt = (float)n * (1.0f / SND_RATE);
+    if (burstHold > 0) { burstHold -= dt; if (burstHold <= 0) burstRelease(); }
+    if (akHold > 0) { akHold -= dt; if (akHold <= 0) akRelease(); }
+    for (int vi = 0; vi < NVOICE; vi++) {
+        Voice *v = &voices[vi]; if (!v->on) continue;
+        const short *sm = v->s; const int len1 = v->len - 1, la = v->loopA, lb = v->loopB;
+        float pos = v->pos, rate = v->rate, vl = v->vl, vr = v->vr, lp = v->lp, lpk = v->lpk, g = v->g, fd = v->fd;
+        for (int i = 0; i < n; i++) {
+            if (lb && pos >= (float)lb) pos -= (float)(lb - la);
+            int p = (int)pos;
+            if (p >= len1) { v->on = 0; break; }
+            float fr = pos - (float)p, x = ((float)sm[p] + (float)(sm[p + 1] - sm[p]) * fr) * (1.0f / 32768.0f);
+            if (lpk < 1.0f) { lp += lpk * (x - lp); x = lp; }
+            if (fd > 0) { g -= fd; if (g <= 0) { v->on = 0; break; } x *= g; }
+            L[i] += x * vl; R[i] += x * vr; pos += rate;
         }
-        if (musData) {
-            float tgt = musOn ? 1.0f : 0.0f;
+        v->pos = pos; v->lp = lp; v->g = g;
+    }
+    if (musData) {
+        float tgt = musOn ? 1.0f : 0.0f;
+        for (int i = 0; i < n; i++) {
             musGain += (tgt - musGain) * (1.0f / 22050.0f) * (musOn ? 1.0f : 3.0f);
             if (musGain > 0.0005f) {
                 int p = (int)musPos; if (p >= musLen - 1) { musPos -= (float)(musLen - 1); p = (int)musPos; }
                 float fr = musPos - p, m = (musData[p] + (musData[p + 1] - musData[p]) * fr) * (1.0f / 32768.0f);
-                m *= musGain * 0.55f; l += m; r += m; musPos += (float)musRate / (float)SND_RATE;
+                m *= musGain * 0.55f; L[i] += m; R[i] += m; musPos += (float)musRate / (float)SND_RATE;
             }
         }
-        l *= master; r *= master;
+    }
+    for (int i = 0; i < n; i++) {
+        float l = L[i] * master, r = R[i] * master;
         l = snd_clampf(l, -1.5f, 1.5f); r = snd_clampf(r, -1.5f, 1.5f);
         l -= l * l * l / 6.75f; r -= r * r * r / 6.75f;
-        out[f * 2] = (short)(l * 32000.0f); out[f * 2 + 1] = (short)(r * 32000.0f);
+        out[i * 2] = (short)(l * 32000.0f); out[i * 2 + 1] = (short)(r * 32000.0f);
     }
+    mixClock += (unsigned)n;
+}
+void snd_mix(short *out, int frames) {
+    lazy_idle();
+    while (frames > 0) { int n = frames < MIXBLK ? frames : MIXBLK; mixBlock(out, n); out += n * 2; frames -= n; }
 }
 
 /* macros propias de sound.c: se liberan para no afectar a los archivos que siguen */
@@ -12790,6 +12891,7 @@ static int sandbox, codeD[4], codePos; static float codeBad;      /* modo secret
 static int wsel, ammoMag[5], ammoRes[5];
 static float wCD, wReload, wSwap, wKick, wFlash, freeze, afterT, orbit, hitFlash, hmT, hurtT, bannerT;
 static float wInsU; static int wInsOn;          /* inspeccion del arma (SELECT): avance 0..1 y si esta activa */
+#define INS_RT 5.85f      /* duracion de la inspeccion de fusil (= sonido del video) */
 #define INS_T 4.6f
 static int scoreMe, scoreBots, roundNo, kills, heads, deaths, firedLatch;
 #ifdef PS2_ONLINE
@@ -14563,7 +14665,7 @@ static void updateWeapon(const Pad *pd, float dt, int canAct) {
         if (wInsOn && (busy || (pd->pressed & B_SELECT))) wInsOn = 0;
         else if (!wInsOn && !busy && (pd->pressed & B_SELECT)) { wInsOn = 1; wInsU = 0; }
         if (wInsOn) {
-            float u0 = wInsU; wInsU += dt / ((wsel == 1 || wsel == 4) ? 5.85f : INS_T);
+            float u0 = wInsU; wInsU += dt / ((wsel == 1 || wsel == 4) ? INS_RT : INS_T);
             if (wsel == 2) { if ((u0 < 0.30f && wInsU >= 0.30f) || (u0 < 0.46f && wInsU >= 0.46f) || (u0 < 0.88f && wInsU >= 0.88f)) snd_play(SND_TICK, 0.8f); }
             else {
                 if (wsel == 0) {
@@ -16322,8 +16424,8 @@ static const VMDef VMD[5] = {
         { { 0.00f, -0.01f, -0.04f, 0.32f }, { 0.16f, -0.01f, -0.10f, 0.03f }, { 0.30f, -0.01f, -0.10f, 0.03f }, { 0.40f, -0.01f, -0.30f, 0.03f }, { 0.50f, -0.22f, -0.45f, 0.00f },
           { 0.60f, -0.14f, -0.32f, 0.03f }, { 0.70f, -0.02f, -0.14f, 0.03f }, { 0.76f, -0.01f, -0.10f, 0.03f }, { 0.86f, -0.05f, 0.06f, -0.02f }, { 1.00f, -0.01f, -0.04f, 0.32f } }, 0.84f },
     /* 4 AK-47 */     { { 0, AK_GY, AK_GZ }, { 0.21f, -0.24f, 0.47f }, { 0.42f, -0.30f, -0.62f },
-        { { 0.00f, -0.01f, -0.060f, 0.23f }, { 0.16f, -0.01f, -0.10f, 0.08f }, { 0.30f, -0.01f, -0.10f, 0.08f }, { 0.40f, -0.02f, -0.26f, 0.06f }, { 0.50f, -0.20f, -0.40f, 0.00f },
-          { 0.60f, -0.14f, -0.30f, 0.05f }, { 0.70f, -0.02f, -0.15f, 0.08f }, { 0.76f, -0.01f, -0.10f, 0.08f }, { 0.86f, -0.05f, 0.00f, 0.00f }, { 1.00f, -0.01f, -0.060f, 0.23f } }, 0.51f }
+        { { 0.00f, -0.01f, -0.066f, 0.23f }, { 0.16f, -0.01f, -0.10f, 0.08f }, { 0.30f, -0.01f, -0.10f, 0.08f }, { 0.40f, -0.02f, -0.26f, 0.06f }, { 0.50f, -0.20f, -0.40f, 0.00f },
+          { 0.60f, -0.14f, -0.30f, 0.05f }, { 0.70f, -0.02f, -0.15f, 0.08f }, { 0.76f, -0.01f, -0.10f, 0.08f }, { 0.86f, -0.05f, 0.00f, 0.00f }, { 1.00f, -0.01f, -0.066f, 0.23f } }, 0.51f }
 };
 static void lhandKey(const VMDef *d, float u, float *o) {
     for (int i = 0; i + 1 < 10; i++)
@@ -16393,7 +16495,7 @@ static void akDrawVM(int withMag) {
     for (int i = 0; i < AKM_NV; i++) wpt(AKM_V[i * 3], AKM_V[i * 3 + 1], AKM_V[i * 3 + 2], pv[i]);
     int nt = withMag ? AKM_NT : AKM_NTB;
 #ifdef PS2_ONLINE
-    float cutZ = bfAds > 0.5f ? 0.10f : -1e9f;             /* apuntando: se recorta todo lo que queda detras de la mira trasera (culata, receptor, parte trasera del guardamano) */
+    float cutZ = bfAds > 0.5f ? 0.14f : -1e9f;             /* apuntando: se recorta todo lo que queda detras de la mira trasera (culata, receptor); la hoja de la mira trasera empieza en z = 0,15 */
 #else
     float cutZ = -1e9f;
 #endif
@@ -16408,6 +16510,12 @@ static void akDrawVM(int withMag) {
         if (nl < 1e-24f) continue;
         if (nx * a[0] + ny * a[1] + nz * a[2] >= 0) continue;                    /* de espaldas a la camara (esta en el origen): fuera, sin normalizar */
         nl = 1.0f / sqrtf(nl); nx *= nl; ny *= nl; nz *= nl;
+        if (cutZ > -1e8f && AKM_C[t] >= 3 && AKM_C[t] <= 5 && AKM_V[id[0] * 3 + 2] < 0.40f) {      /* apuntando: la cara trasera de la madera (el "bloque marron" al frente de la camara) no se dibuja; se ven solo su tapa y sus costados */
+            const float *A = AKM_V + id[0] * 3, *B = AKM_V + id[1] * 3, *Cc = AKM_V + id[2] * 3;
+            float e1x = B[0] - A[0], e1y = B[1] - A[1], e1z = B[2] - A[2], e2x = Cc[0] - A[0], e2y = Cc[1] - A[1], e2z = Cc[2] - A[2];
+            float mz = e1x * e2y - e1y * e2x, ml = sqrtf((e1y * e2z - e1z * e2y) * (e1y * e2z - e1z * e2y) + (e1z * e2x - e1x * e2z) * (e1z * e2x - e1x * e2z) + mz * mz);
+            if (ml > 1e-12f && fabsf(mz) / ml > 0.6f) continue;         /* caras casi perpendiculares al eje del arma = tapas de la madera */
+        }
         float shade = clampf(0.7f + 0.3f * (ny * 0.8f - nx * 0.35f), 0.45f, 1.0f);
         u32c col = AK_PAL[AKM_C[t]]; V v[4]; int n = 0;
         if (back == 0) {
@@ -16425,36 +16533,60 @@ static void akDrawVM(int withMag) {
         emitPoly(v, n, 1);
     }
 }
-static void handR(float gx, float gy, float gz, const float *anchor, int glove) {   /* mano derecha en la empunadura (glove=0: solo antebrazo, sin cajas de guante) */
-    u32c GLV = RGBA(52, 54, 58, 255), KNU = RGBA(92, 94, 100, 255), SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
-    if (!glove) { float a0[3]; wpt(gx + 0.045f, gy - 0.012f, gz - 0.030f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SL, SP); limbCuff = 1; return; }
-    wbox(gx + 0.034f, gy + 0.0f, gz + 0.005f, 0.014f, 0.040f, 0.030f, GLV);
-    wbox(gx + 0.040f, gy + 0.025f, gz + 0.005f, 0.008f, 0.013f, 0.022f, KNU);
-    wbox(gx + 0.010f, gy + 0.016f, gz + 0.035f, 0.027f, 0.010f, 0.008f, GLV);
-    wbox(gx + 0.010f, gy - 0.008f, gz + 0.035f, 0.027f, 0.010f, 0.008f, GLV);
-    wbox(gx + 0.010f, gy - 0.031f, gz + 0.031f, 0.025f, 0.010f, 0.008f, GLV);
-    wbox(gx + 0.000f, gy + 0.045f, gz + 0.085f, 0.008f, 0.008f, 0.034f, GLV);        /* indice sobre el guardamonte */
-    wbox(gx - 0.020f, gy + 0.040f, gz - 0.020f, 0.010f, 0.020f, 0.032f, GLV);        /* pulgar */
-    float a[3]; wpt(gx + 0.045f, gy - 0.012f, gz - 0.030f, a); limbCuff = 0; limb(anchor, a, 0.036f, SL, SP); limbCuff = 1;
+/* ---- Manos en primera persona (espacio del arma), colocadas como se agarra cada arma de verdad ----
+ * Fusil / AK-47 / ametralladora: derecha en la empunadura (palma detras y a la derecha, tres dedos rodeando el frente, indice estirado fuera del guardamonte, pulgar por la izquierda);
+ *   izquierda en "C" bajo el guardamanos (palma debajo, cuatro dedos subiendo por el lado derecho, pulgar por el izquierdo).
+ * Escopeta de bomba: derecha en la muneca de la culata, izquierda rodeando la bomba.
+ * Pistola (agarre con pulgares hacia delante): derecha alta en la empunadura con el indice recto sobre el armazon; izquierda cubre el lado izquierdo y sus dedos rodean a los de la derecha. */
+static int hwSel;                                               /* arma que se esta dibujando (la fija drawVM) */
+#define SKN RGBA(198, 160, 120, 255)
+#define SKD RGBA(160, 126, 92, 255)
+static void handR(float gx, float gy, float gz, const float *anchor, int glove) {   /* mano derecha en la empunadura */
+    u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
+    float a0[3]; wpt(gx + 0.045f, gy - 0.012f, gz - 0.030f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SL, SP); limbCuff = 1;
+    if (hwSel == 2) {                                           /* escopeta: muneca de la culata */
+        wbox(gx + 0.028f, gy, gz - 0.010f, 0.008f, 0.034f, 0.024f, SKD);
+        for (int i = 0; i < 3; i++) wbox(gx + 0.004f, gy + 0.026f - i * 0.024f, gz + 0.030f, 0.026f, 0.011f, 0.009f, SKN);
+        wbox(gx + 0.030f, gy + 0.013f, gz + 0.150f, 0.006f, 0.006f, 0.035f, SKN);      /* indice junto al receptor */
+        wbox(gx - 0.026f, gy + 0.035f, gz - 0.010f, 0.007f, 0.014f, 0.022f, SKN);      /* pulgar */
+        return;
+    }
+    float rw = hwSel == 4 ? 0.031f : (hwSel == 3 ? 0.042f : 0.027f);                   /* semiancho del receptor */
+    wbox(gx + 0.030f, gy, gz - 0.020f, 0.011f, 0.040f, 0.026f, SKD);                  /* palma / dorso, detras y a la derecha de la empunadura */
+    for (int i = 0; i < 3; i++) wbox(gx + 0.004f, gy + 0.012f - i * 0.024f, gz + 0.031f - i * 0.0065f, 0.026f, 0.0115f, 0.009f, SKN);   /* dedos rodeando el frente */
+    wbox(gx + rw + 0.008f, gy + 0.039f, gz + 0.111f, 0.006f, 0.006f, 0.040f, SKN);    /* indice estirado fuera del guardamonte */
+    wbox(gx - 0.029f, gy + 0.038f, gz - 0.018f, 0.008f, 0.016f, 0.022f, SKN);          /* pulgar por el lado izquierdo */
 }
-static void handL(float lx, float ly, float lz, const float *anchor, int glove) {   /* mano izquierda de apoyo (glove=0: solo antebrazo) */
-    u32c GLV = RGBA(52, 54, 58, 255), KNU = RGBA(92, 94, 100, 255), SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
-    if (!glove) { float a0[3]; wpt(lx - 0.035f, ly - 0.01f, lz - 0.05f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SP, SL); limbCuff = 1; return; }
-    wbox(lx - 0.030f, ly, lz, 0.012f, 0.036f, 0.038f, GLV);
-    wbox(lx - 0.032f, ly + 0.024f, lz, 0.007f, 0.011f, 0.028f, KNU);
-    for (int i = 0; i < 4; i++) wbox(lx - 0.004f, ly - 0.032f, lz - 0.026f + i * 0.0173f, 0.033f, 0.009f, 0.0076f, GLV);
-    wbox(lx + 0.034f, ly + 0.012f, lz - 0.010f, 0.009f, 0.015f, 0.027f, GLV);
-    float a[3]; wpt(lx - 0.035f, ly - 0.01f, lz - 0.05f, a); limbCuff = 0; limb(anchor, a, 0.036f, SP, SL); limbCuff = 1;
+static void handL(float lx, float ly, float lz, const float *anchor, int glove) {   /* mano izquierda de apoyo */
+    u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
+    float a0[3]; wpt(lx - 0.035f, ly - 0.01f, lz - 0.05f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SP, SL); limbCuff = 1;
+    if (hwSel == 2) {                                           /* bomba de la escopeta: palma debajo, dedos por la derecha, pulgar por la izquierda */
+        wbox(lx, ly - 0.026f, lz, 0.030f, 0.010f, 0.034f, SKD);
+        for (int i = 0; i < 4; i++) wbox(lx + 0.037f, ly, lz + (i - 1.5f) * 0.0165f, 0.0075f, 0.026f, 0.0078f, SKN);
+        wbox(lx - 0.037f, ly + 0.012f, lz - 0.010f, 0.0075f, 0.020f, 0.030f, SKN);
+        return;
+    }
+    float hg = hwSel == 4 ? 0.031f : (hwSel == 3 ? 0.036f : 0.034f), ax = lx + 0.01f;   /* semiancho del guardamanos y su eje */
+    wbox(ax, ly + 0.012f, lz, hg - 0.002f, 0.012f, 0.033f, SKD);                       /* palma bajo el guardamanos */
+    for (int i = 0; i < 4; i++) wbox(ax + hg + 0.008f, ly + 0.038f, lz + (i - 1.5f) * 0.0165f, 0.0075f, 0.030f, 0.0078f, SKN);   /* dedos subiendo por el lado derecho */
+    wbox(ax - hg - 0.008f, ly + 0.040f, lz - 0.012f, 0.0075f, 0.022f, 0.030f, SKN);    /* pulgar por el lado izquierdo */
 }
 /* Manos de la VP70 (espacio del arma; empunadura: x +-0,019, y de -0,16 a 0, cara trasera z ~ -0,09, cara delantera de z -0,054 (arriba) a -0,011 (abajo);
- * guardamonte delante, z 0,02..0,14; gatillo z 0,043..0,103). Antes la pistola no llevaba guantes y los antebrazos terminaban en el aire. */
-static void handRPistol(const float *anchor) {      /* derecha: solo el antebrazo, que termina detras de la empunadura (sin cubos de dedos ni palma alrededor del VP70) */
+ * guardamonte delante, z 0,02..0,14; gatillo z 0,043..0,103). */
+static void handRPistol(const float *anchor) {      /* derecha: alta en la empunadura, indice recto sobre el armazon, pulgar hacia delante por la izquierda */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a[3]; wpt(0.040f, -0.098f, -0.118f, a); limbCuff = 0; limb(anchor, a, 0.036f, SL, SP); limbCuff = 1;
+    wbox(0.030f, -0.078f, -0.062f, 0.011f, 0.040f, 0.028f, SKD);                       /* palma / dorso a la derecha y detras */
+    for (int i = 0; i < 3; i++) wbox(0.004f, -0.050f - i * 0.028f, -0.032f + i * 0.010f, 0.026f, 0.011f, 0.009f, SKN);   /* dedos rodeando el frente */
+    wbox(0.028f, -0.008f, 0.040f, 0.007f, 0.007f, 0.045f, SKN);                        /* indice recto sobre el armazon */
+    wbox(-0.027f, -0.030f, 0.015f, 0.007f, 0.007f, 0.040f, SKN);                       /* pulgar hacia delante (lado izquierdo) */
 }
-static void handLPistol(float lx, float ly, float lz, const float *anchor) {   /* izquierda de apoyo (se mueve con la mano al recargar): solo el antebrazo, sin cubos alrededor del arma */
+static void handLPistol(float lx, float ly, float lz, const float *anchor) {   /* izquierda de apoyo (se mueve con la mano al recargar): cubre el lado izquierdo y rodea los dedos de la derecha */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a[3]; wpt(lx - 0.045f, ly - 0.035f, lz - 0.075f, a); limbCuff = 0; limb(anchor, a, 0.036f, SP, SL); limbCuff = 1;
+    wbox(lx, ly, lz, 0.011f, 0.040f, 0.028f, SKD);                                     /* talon de la mano llenando el hueco izquierdo */
+    for (int i = 0; i < 3; i++) wbox(lx + 0.030f, ly + 0.015f - i * 0.028f, lz + 0.010f + i * 0.010f, 0.032f, 0.011f, 0.010f, SKN);   /* dedos rodeando los de la derecha */
+    wbox(lx, ly + 0.050f, lz + 0.060f, 0.008f, 0.008f, 0.050f, SKN);                   /* pulgar hacia delante por el armazon */
 }
 
 /* cargador suelto del AK (al recargar o inspeccionar): los mismos triangulos curvos del cargador de la malla, centrados en el punto de agarre */
@@ -16495,8 +16627,9 @@ static int insRifle, insPist; static float insPA[3];        /* fusil (M4A1 / AK-
 static float insFlip(float u) { return (insRifle || insPist) ? 0.0f : smooth(clampf((u - 0.54f) / 0.26f, 0, 1)); }
 /* Fusil (video): 0-.12 el arma sube de lado con el cargador hacia la derecha | .14-.24 la mano izquierda suelta y saca el cargador | .24-.50 lo muestra girandolo (se ven las balas)
  * .50-.60 lo vuelve a meter y lo golpea | .66-.80 el arma se ladea al otro lado y la mano abierta la toca por arriba (palmada al cerrojo) | .86-.97 vuelve a la posicion normal */
-static float insRA(float u) { return smooth(clampf(u / 0.12f, 0, 1)) * (1 - smooth(clampf((u - 0.86f) / 0.11f, 0, 1))); }
-static float insRS(float u) { return smooth(clampf((u - 0.66f) / 0.12f, 0, 1)) * (1 - smooth(clampf((u - 0.82f) / 0.08f, 0, 1))); }
+/* Fusil: tiempos en segundos (t = u * 5.85) copiados del video. Arma vertical con el cargador hacia la IZQUIERDA (se ve el costado izquierdo), y despues tumbada con la boca a la izquierda. */
+static float insRV(float t) { return smooth(clampf((t - 0.50f) / 0.50f, 0, 1)) * (1 - smooth(clampf((t - 2.70f) / 0.40f, 0, 1))) + 0.70f * smooth(clampf((t - 4.00f) / 0.40f, 0, 1)) * (1 - smooth(clampf((t - 4.80f) / 0.60f, 0, 1))); }
+static float insRS(float t) { return smooth(clampf((t - 2.70f) / 0.40f, 0, 1)) * (1 - smooth(clampf((t - 4.00f) / 0.40f, 0, 1))); }
 /* Pistola (video): 0-.10 se levanta de lado, boca arriba-izquierda | .10-.30 la mano izquierda saca el cargador y lo muestra | .36-.58 el arma se tumba y la mano corre la corredera (sale la bala)
  * .58-.72 el cargador vuelve a entrar y se golpea | .80-.92 vuelve a la posicion normal */
 static float insPA_(float u) { return smooth(clampf(u / 0.10f, 0, 1)) * (1 - smooth(clampf((u - 0.80f) / 0.12f, 0, 1))); }
@@ -16510,9 +16643,9 @@ static void insPose(float u, float *yaw, float *pitch, float *roll, float *o) {
         return;
     }
     if (insRifle) {
-        float a = insRA(u), s2 = insRS(u);
-        *yaw += -0.30f * a; *pitch += 0.68f * a; *roll += 1.25f * a - 2.40f * s2;
-        o[0] += -0.02f * a; o[1] += 0.07f * a; o[2] += -0.02f * a;
+        float t = u * INS_RT, v = insRV(t), sd = insRS(t);
+        *yaw += -0.15f * v - 0.85f * sd; *pitch += 1.15f * v + 0.45f * sd; *roll += -1.35f * v + 0.35f * sd;     /* v: vertical con el cargador a la izquierda; sd: tumbada, boca a la izquierda */
+        o[0] += -0.02f * v - 0.03f * sd; o[1] += 0.05f * v + 0.08f * sd; o[2] += -0.03f * v - 0.04f * sd;
         return;
     }
     float on = smooth(clampf(u / 0.10f, 0, 1)) * (1 - smooth(clampf((u - 0.90f) / 0.10f, 0, 1)));
@@ -16551,29 +16684,29 @@ static int insLeft(const VMDef *d, float u, float *P, float *ang, const float *b
         return (u >= 0.12f && u < 0.34f) || (u >= 0.58f && u < 0.72f);
     }
     if (insRifle) {
-        float H0[3], Wl[3], Wo[3], Wh[3], E[3], T[3];
+        float t = u * INS_RT, H0[3], Wl[3], Wo[3], Wh[3], Wf[3], E[3], E2[3];
         wpt(d->key[0][1], d->key[0][2], d->key[0][3], H0); wpt(d->key[1][1], d->key[1][2], d->key[1][3], Wl);
-        wpt(d->key[1][1], d->key[1][2] - 0.14f, d->key[1][3] - 0.01f, Wo);
-        wpt(d->key[1][1] - 0.03f, d->key[1][2] - 0.17f, d->key[1][3] - 0.05f, Wh);
-        wpt(d->key[1][1], d->key[1][2] + 0.22f, d->key[1][3] - 0.04f, E);
-        if (u < 0.04f) { P[0] = H0[0]; P[1] = H0[1]; P[2] = H0[2]; }
-        else if (u < 0.14f) ins3(H0, Wl, smooth((u - 0.04f) / 0.10f), P);
-        else if (u < 0.24f) ins3(Wl, Wo, smooth((u - 0.14f) / 0.10f), P);
-        else if (u < 0.34f) ins3(Wo, Wh, smooth((u - 0.24f) / 0.10f), P);
-        else if (u < 0.44f) { float s = u - 0.34f; P[0] = Wh[0] + 0.010f * sinf(s * 22); P[1] = Wh[1] + 0.006f * sinf(s * 17); P[2] = Wh[2]; }
-        else if (u < 0.50f) ins3(Wh, Wo, smooth((u - 0.44f) / 0.06f), P);
-        else if (u < 0.60f) ins3(Wo, Wl, smooth((u - 0.50f) / 0.10f), P);
-        else if (u < 0.63f) ins3(Wl, Wo, 0.0f, P);   /* queda sobre el cargador */
-        else if (u < 0.70f) { ins3(Wl, E, smooth((u - 0.63f) / 0.07f), P); }
-        else if (u < 0.82f) { float s = u - 0.70f; ins3(E, E, 0, T); P[0] = E[0]; P[1] = E[1] + 0.012f * sinf(s * 42) * (1 - smooth((u - 0.78f) / 0.04f)); P[2] = E[2]; }
-        else ins3(E, H0, smooth(clampf((u - 0.84f) / 0.12f, 0, 1)), P);
-        if (u >= 0.60f && u < 0.63f) { P[0] = Wl[0]; P[1] = Wl[1]; P[2] = Wl[2]; }
-        float f = smooth(clampf((u - 0.14f) / 0.10f, 0, 1)) * (1 - smooth(clampf((u - 0.50f) / 0.10f, 0, 1)));
-        float sw = smooth(clampf((u - 0.28f) / 0.16f, 0, 1));
-        ang[0] = insPA[0] * (1 - f) + (0.40f - 0.30f * sw) * f;
-        ang[1] = insPA[1] * (1 - f) + (0.95f - 0.50f * sw) * f;
-        ang[2] = insPA[2] * (1 - f) + 0.60f * f;
-        return u >= 0.16f && u < 0.60f;
+        wpt(d->key[1][1], d->key[1][2] - 0.13f, d->key[1][3] - 0.01f, Wo);          /* cargador sacado del todo (hacia abajo del arma = izquierda de la pantalla) */
+        wpt(d->key[1][1], d->key[1][2] - 0.24f, d->key[1][3] - 0.02f, Wh);          /* mostrado junto al borde */
+        wpt(d->key[1][1], d->key[1][2] - 0.40f, d->key[1][3] - 0.02f, Wf);          /* casi fuera de pantalla */
+        wpt(d->key[1][1], d->key[1][2] + 0.20f, d->key[1][3] - 0.05f, E);           /* mano sobre el arma tumbada (palanca de carga) */
+        wpt(d->key[1][1], d->key[1][2] + 0.32f, d->key[1][3] - 0.02f, E2);          /* mano abierta levantada */
+        if (t < 0.55f) { P[0] = H0[0]; P[1] = H0[1]; P[2] = H0[2]; }
+        else if (t < 1.00f) ins3(H0, Wl, smooth((t - 0.55f) / 0.45f), P);            /* la mano izquierda suelta el guardamanos y baja al cargador */
+        else if (t < 1.30f) ins3(Wl, Wo, smooth((t - 1.00f) / 0.30f), P);            /* saca el cargador */
+        else if (t < 1.60f) ins3(Wo, Wh, smooth((t - 1.30f) / 0.30f), P);            /* lo muestra (se ven las balas) */
+        else if (t < 1.80f) ins3(Wh, Wf, smooth((t - 1.60f) / 0.20f), P);            /* se va hacia el borde izquierdo */
+        else if (t < 2.05f) ins3(Wf, Wo, smooth((t - 1.80f) / 0.25f), P);            /* vuelve en horizontal hacia el arma */
+        else if (t < 2.30f) ins3(Wo, Wl, smooth((t - 2.05f) / 0.25f), P);            /* lo mete */
+        else if (t < 2.65f) { P[0] = Wl[0]; P[1] = Wl[1]; P[2] = Wl[2]; }           /* mano sobre el cargador (palmada) */
+        else if (t < 3.15f) ins3(Wl, E, smooth((t - 2.65f) / 0.50f), P);            /* se levanta mientras el arma se tumba */
+        else if (t < 4.15f) { float s = t - 3.15f; P[0] = E[0]; P[1] = E[1] + 0.014f * sinf(s * 14.0f) * (s < 0.7f ? 1.0f : 0.0f); P[2] = E[2]; }   /* toques a la palanca de carga */
+        else if (t < 4.60f) ins3(E, E2, smooth((t - 4.15f) / 0.45f), P);            /* mano abierta */
+        else ins3(E2, H0, smooth(clampf((t - 4.60f) / 0.80f, 0, 1)), P);          /* vuelve al guardamanos */
+        float f = smooth(clampf((t - 1.00f) / 0.30f, 0, 1)) * (1 - smooth(clampf((t - 2.05f) / 0.25f, 0, 1)));
+        float sw = smooth(clampf((t - 1.30f) / 0.30f, 0, 1)) * (1 - smooth(clampf((t - 1.80f) / 0.25f, 0, 1)));
+        ang[0] = insPA[0] + 0.25f * sw * f; ang[1] = insPA[1] + 0.45f * sw * f; ang[2] = insPA[2];         /* el cargador conserva la orientacion del arma y se gira un poco para ver las balas */
+        return t >= 1.00f && t < 2.30f;
     }
     float H0[3], Wl[3], D[3] = { -0.03f, -0.06f, 0.38f };
     wpt(d->key[0][1], d->key[0][2], d->key[0][3], H0); wpt(d->key[1][1], d->key[1][2], d->key[1][3], Wl);
@@ -16624,11 +16757,7 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
     yaw = yaw * (1 - ad) + 0.0f * ad + 0.32f * sa; pitch = pitch * (1 - 0.6f * ad) + (-0.30f) * sa; roll = roll * (1 - ad) + 0.25f * sa;
 #endif
     float byw = yaw, bpt = pitch, brl = roll;
-    insRifle = (w == 1 || w == 4); insPist = (w == 0); vpSlide = 0;
-    if (iu >= 0 && insRifle) {      /* el tiempo del sonido se ajusta a los gestos de la animacion: sacar cargador .18, meterlo .72, toque final .80 */
-        static const float WS[5] = { 0.0f, 0.18f, 0.72f, 0.80f, 1.0f }, WA[5] = { 0.0f, 0.16f, 0.60f, 0.70f, 1.0f };
-        for (int i = 0; i < 4; i++) if (iu <= WS[i + 1]) { iu = WA[i] + (WA[i + 1] - WA[i]) * (iu - WS[i]) / (WS[i + 1] - WS[i]); break; }
-    }
+    insRifle = (w == 1 || w == 4); insPist = (w == 0); vpSlide = 0; hwSel = w;
     if (iu >= 0) { float y0 = yaw, p0 = pitch, r0 = roll; insPose(iu, &yaw, &pitch, &roll, ipo); insPA[0] = yaw; insPA[1] = pitch; insPA[2] = roll;
         if (insRifle || insPist) { byw = y0; bpt = p0; brl = r0; } else { byw = yaw; bpt = pitch; brl = roll - 6.2831853f * insFlip(iu); } }
     rotMat(yaw, pitch, roll, WR);
@@ -16642,10 +16771,10 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
     for (int j = 0; j < 3; j++) WT[j] = hp[j] - (WR[j][0] * d->grip[0] + WR[j][1] * d->grip[1] + WR[j][2] * d->grip[2]);
     if (iu >= 0 && insPist) vpSlide = insSlide(iu);
     float lh[3]; if (reloading) lhandKey(d, u, lh); else { lh[0] = d->key[0][1]; lh[1] = d->key[0][2]; lh[2] = d->key[0][3]; }
-    if (w == 4 && !reloading && iu < 0) { lh[0] -= 0.05f * ad; lh[1] -= 0.03f * ad; }       /* AK apuntando: la mano izquierda se aparta hacia abajo y a la izquierda, fuera de la linea de mira */
+    if (w == 4 && !reloading && iu < 0) { lh[0] -= 0.10f * ad; lh[1] -= 0.09f * ad; }       /* AK apuntando: la mano izquierda se aparta hacia abajo y a la izquierda, fuera de la linea de mira */
     const float AR[3] = { w == 0 ? 0.26f : 0.36f, -0.5f, 0.32f }, AL[3] = { w == 0 ? -0.20f : -0.34f, -0.5f, 0.32f };
     int magSeated = !reloading || u < 0.16f || u >= 0.76f, magOnHand = reloading && ((u >= 0.16f && u < 0.42f) || (u >= 0.5f && u < 0.76f));
-    if (iu >= 0) { magSeated = insPist ? !((iu >= 0.12f && iu < 0.34f) || (iu >= 0.58f && iu < 0.72f)) : insRifle ? !(iu >= 0.16f && iu < 0.60f) : !(iu >= 0.20f && iu < 0.90f); magOnHand = 0; }
+    if (iu >= 0) { magSeated = insPist ? !((iu >= 0.12f && iu < 0.34f) || (iu >= 0.58f && iu < 0.72f)) : insRifle ? !(iu >= 1.00f / INS_RT && iu < 2.30f / INS_RT) : !(iu >= 0.20f && iu < 0.90f); magOnHand = 0; }
     float pumpZ = 0.33f;
     if (w == 0) {          /* ---- pistola ---- */
         vpDrawVM(magSeated);                                                    /* VP70: 670 triangulos, ver VPM_* */
