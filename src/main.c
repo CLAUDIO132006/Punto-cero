@@ -16541,52 +16541,28 @@ static void akDrawVM(int withMag) {
 static int hwSel;                                               /* arma que se esta dibujando (la fija drawVM) */
 #define SKN RGBA(198, 160, 120, 255)
 #define SKD RGBA(160, 126, 92, 255)
-static void handR(float gx, float gy, float gz, const float *anchor, int glove) {   /* mano derecha en la empunadura */
+static void handR(float gx, float gy, float gz, const float *anchor, int glove) {   /* mano derecha: un solo cubo de piel donde va la mano */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a0[3]; wpt(gx + 0.045f, gy - 0.012f, gz - 0.030f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SL, SP); limbCuff = 1;
-    if (hwSel == 2) {                                           /* escopeta: muneca de la culata */
-        wbox(gx + 0.028f, gy, gz - 0.010f, 0.008f, 0.034f, 0.024f, SKD);
-        for (int i = 0; i < 3; i++) wbox(gx + 0.004f, gy + 0.026f - i * 0.024f, gz + 0.030f, 0.026f, 0.011f, 0.009f, SKN);
-        wbox(gx + 0.030f, gy + 0.013f, gz + 0.150f, 0.006f, 0.006f, 0.035f, SKN);      /* indice junto al receptor */
-        wbox(gx - 0.026f, gy + 0.035f, gz - 0.010f, 0.007f, 0.014f, 0.022f, SKN);      /* pulgar */
-        return;
-    }
-    float rw = hwSel == 4 ? 0.031f : (hwSel == 3 ? 0.042f : 0.027f);                   /* semiancho del receptor */
-    wbox(gx + 0.030f, gy, gz - 0.020f, 0.011f, 0.040f, 0.026f, SKD);                  /* palma / dorso, detras y a la derecha de la empunadura */
-    for (int i = 0; i < 3; i++) wbox(gx + 0.004f, gy + 0.012f - i * 0.024f, gz + 0.031f - i * 0.0065f, 0.026f, 0.0115f, 0.009f, SKN);   /* dedos rodeando el frente */
-    wbox(gx + rw + 0.008f, gy + 0.039f, gz + 0.111f, 0.006f, 0.006f, 0.040f, SKN);    /* indice estirado fuera del guardamonte */
-    wbox(gx - 0.029f, gy + 0.038f, gz - 0.018f, 0.008f, 0.016f, 0.022f, SKN);          /* pulgar por el lado izquierdo */
+    if (hwSel == 2) wbox(gx, gy, gz, 0.026f, 0.034f, 0.028f, SKD);                      /* escopeta: sobre la muneca de la culata */
+    else wbox(gx, gy + 0.004f, gz - 0.004f, 0.027f, 0.032f, 0.028f, SKD);              /* fusiles: puño sobre la empunadura */
 }
-static void handL(float lx, float ly, float lz, const float *anchor, int glove) {   /* mano izquierda de apoyo */
+static void handL(float lx, float ly, float lz, const float *anchor, int glove) {   /* mano izquierda: un cubo bajo / alrededor del guardamanos (o de la bomba) */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a0[3]; wpt(lx - 0.035f, ly - 0.01f, lz - 0.05f, a0); limbCuff = 0; limb(anchor, a0, 0.036f, SP, SL); limbCuff = 1;
-    if (hwSel == 2) {                                           /* bomba de la escopeta: palma debajo, dedos por la derecha, pulgar por la izquierda */
-        wbox(lx, ly - 0.026f, lz, 0.030f, 0.010f, 0.034f, SKD);
-        for (int i = 0; i < 4; i++) wbox(lx + 0.037f, ly, lz + (i - 1.5f) * 0.0165f, 0.0075f, 0.026f, 0.0078f, SKN);
-        wbox(lx - 0.037f, ly + 0.012f, lz - 0.010f, 0.0075f, 0.020f, 0.030f, SKN);
-        return;
-    }
-    float hg = hwSel == 4 ? 0.031f : (hwSel == 3 ? 0.036f : 0.034f), ax = lx + 0.01f;   /* semiancho del guardamanos y su eje */
-    wbox(ax, ly + 0.012f, lz, hg - 0.002f, 0.012f, 0.033f, SKD);                       /* palma bajo el guardamanos */
-    for (int i = 0; i < 4; i++) wbox(ax + hg + 0.008f, ly + 0.038f, lz + (i - 1.5f) * 0.0165f, 0.0075f, 0.030f, 0.0078f, SKN);   /* dedos subiendo por el lado derecho */
-    wbox(ax - hg - 0.008f, ly + 0.040f, lz - 0.012f, 0.0075f, 0.022f, 0.030f, SKN);    /* pulgar por el lado izquierdo */
+    if (hwSel == 2) wbox(lx, ly - 0.004f, lz, 0.036f, 0.030f, 0.034f, SKD);
+    else { float hg = hwSel == 4 ? 0.031f : (hwSel == 3 ? 0.036f : 0.034f); wbox(lx + 0.01f, ly + 0.020f, lz, hg + 0.006f, 0.028f, 0.032f, SKD); }
 }
-/* Manos de la VP70 (espacio del arma; empunadura: x +-0,019, y de -0,16 a 0, cara trasera z ~ -0,09, cara delantera de z -0,054 (arriba) a -0,011 (abajo);
- * guardamonte delante, z 0,02..0,14; gatillo z 0,043..0,103). */
-static void handRPistol(const float *anchor) {      /* derecha: alta en la empunadura, indice recto sobre el armazon, pulgar hacia delante por la izquierda */
+/* Manos de la VP70 (espacio del arma; empunadura: x +-0,019, y de -0,16 a 0, cara trasera z ~ -0,09, cara delantera de z -0,054 (arriba) a -0,011 (abajo)) */
+static void handRPistol(const float *anchor) {      /* derecha: un cubo a la derecha de la empunadura */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a[3]; wpt(0.040f, -0.098f, -0.118f, a); limbCuff = 0; limb(anchor, a, 0.036f, SL, SP); limbCuff = 1;
-    wbox(0.030f, -0.078f, -0.062f, 0.011f, 0.040f, 0.028f, SKD);                       /* palma / dorso a la derecha y detras */
-    for (int i = 0; i < 3; i++) wbox(0.004f, -0.050f - i * 0.028f, -0.032f + i * 0.010f, 0.026f, 0.011f, 0.009f, SKN);   /* dedos rodeando el frente */
-    wbox(0.028f, -0.008f, 0.040f, 0.007f, 0.007f, 0.045f, SKN);                        /* indice recto sobre el armazon */
-    wbox(-0.027f, -0.030f, 0.015f, 0.007f, 0.007f, 0.040f, SKN);                       /* pulgar hacia delante (lado izquierdo) */
+    wbox(0.026f, -0.078f, -0.052f, 0.012f, 0.042f, 0.034f, SKD);
 }
-static void handLPistol(float lx, float ly, float lz, const float *anchor) {   /* izquierda de apoyo (se mueve con la mano al recargar): cubre el lado izquierdo y rodea los dedos de la derecha */
+static void handLPistol(float lx, float ly, float lz, const float *anchor) {   /* izquierda: un cubo a la izquierda de la empunadura (se mueve con la mano al recargar) */
     u32c SL = RGBA(176, 152, 110, 255), SP = RGBA(142, 120, 84, 255);
     float a[3]; wpt(lx - 0.045f, ly - 0.035f, lz - 0.075f, a); limbCuff = 0; limb(anchor, a, 0.036f, SP, SL); limbCuff = 1;
-    wbox(lx, ly, lz, 0.011f, 0.040f, 0.028f, SKD);                                     /* talon de la mano llenando el hueco izquierdo */
-    for (int i = 0; i < 3; i++) wbox(lx + 0.030f, ly + 0.015f - i * 0.028f, lz + 0.010f + i * 0.010f, 0.032f, 0.011f, 0.010f, SKN);   /* dedos rodeando los de la derecha */
-    wbox(lx, ly + 0.050f, lz + 0.060f, 0.008f, 0.008f, 0.050f, SKN);                   /* pulgar hacia delante por el armazon */
+    wbox(lx, ly - 0.015f, lz - 0.020f, 0.012f, 0.042f, 0.034f, SKD);
 }
 
 /* cargador suelto del AK (al recargar o inspeccionar): los mismos triangulos curvos del cargador de la malla, centrados en el punto de agarre */
@@ -16613,11 +16589,36 @@ static void akMagLoose(float x, float y, float z) {
         emitPoly(v, 3, 1);
     }
 }
+/* Cargador STANAG de la M4A1: curvo hacia delante, con nervaduras, ventana lateral con balas y base; (x,y,z) = parte alta (entra en el pozo) */
+static void m4Mag(float x, float y, float z) {
+    u32c BRS = RGBA(196, 156, 62, 255);
+    wbox(x, y + 0.003f, z + 0.002f, 0.0165f, 0.004f, 0.019f, C_GL);                               /* labios de alimentacion */
+    for (int i = 0; i < 5; i++) {
+        float cy = y - 0.018f - i * 0.030f, cz = z + 0.004f + i * 0.0045f + i * i * 0.0011f;
+        wbox(x, cy, cz, 0.0185f, 0.0165f, 0.022f, C_GD);
+        wbox(x, cy - 0.0165f, cz, 0.0196f, 0.0022f, 0.0232f, C_GM);                                  /* nervadura entre tramos */
+        if (i >= 1 && i <= 3) { wbox(x - 0.0188f, cy, cz, 0.0012f, 0.0105f, 0.0075f, BRS); wbox(x + 0.0188f, cy, cz, 0.0012f, 0.0105f, 0.0075f, BRS); }   /* ventana con las balas */
+    }
+    float by = y - 0.018f - 4 * 0.030f - 0.019f, bz = z + 0.004f + 4 * 0.0045f + 16 * 0.0011f;
+    wbox(x, by, bz, 0.0212f, 0.006f, 0.0252f, C_GM);                                              /* base */
+    wbox(x, by - 0.004f, bz + 0.012f, 0.0216f, 0.0025f, 0.012f, C_GD);                           /* talon de la base */
+}
 static void magItem(int w, float x, float y, float z) {   /* cargador (o caja) segun el arma */
     if (w == 4) { akMagLoose(x, y, z); return; }
-    if (w == 0) { wbox(x, y, z, 0.016f, 0.036f, 0.019f, C_GD); wbox(x, y - 0.038f, z, 0.018f, 0.006f, 0.021f, C_GM); }
-    else if (w == 1 || w == 4) { wbox(x, y, z, 0.019f, 0.05f, 0.023f, C_GD); wbox(x, y - 0.05f, z + 0.01f, 0.0195f, 0.025f, 0.023f, C_GD); wbox(x, y - 0.09f, z + 0.02f, 0.021f, 0.016f, 0.024f, C_GM); }
-    else { wbox(x, y, z, 0.05f, 0.05f, 0.07f, C_GD); wbox(x, y + 0.052f, z, 0.046f, 0.004f, 0.066f, C_GM); wbox(x - 0.05f, y + 0.02f, z, 0.004f, 0.01f, 0.05f, C_BR); }
+    u32c BRS = RGBA(196, 156, 62, 255);
+    if (w == 0) {                                                                                 /* cargador del VP70: cuerpo, labios con bala, ventanitas y base con talon */
+        wbox(x, y, z, 0.014f, 0.040f, 0.0185f, C_GD);
+        wbox(x, y + 0.042f, z, 0.0125f, 0.004f, 0.016f, C_GL); wbox(x, y + 0.049f, z + 0.002f, 0.0055f, 0.006f, 0.011f, BRS);
+        for (int i = 0; i < 4; i++) wbox(x - 0.0143f, y + 0.025f - i * 0.016f, z, 0.0008f, 0.004f, 0.006f, BRS);
+        wbox(x, y - 0.043f, z, 0.0175f, 0.005f, 0.0215f, C_GM); wbox(x, y - 0.049f, z - 0.004f, 0.018f, 0.002f, 0.0225f, C_GD);
+    } else if (w == 1) m4Mag(x, y + 0.075f, z - 0.02f);
+    else if (w == 4) { akMagLoose(x, y, z); }
+    else {                                                                                        /* caja de cinta de la ametralladora: nervaduras, asa y cinta de balas */
+        wbox(x, y, z, 0.05f, 0.05f, 0.07f, C_GD); wbox(x, y + 0.052f, z, 0.046f, 0.004f, 0.066f, C_GM);
+        for (int i = 0; i < 3; i++) { wbox(x, y - 0.015f + i * 0.03f, z + 0.0705f, 0.044f, 0.004f, 0.0015f, C_GM); wbox(x, y - 0.015f + i * 0.03f, z - 0.0705f, 0.044f, 0.004f, 0.0015f, C_GM); wbox(x - 0.0505f, y - 0.015f + i * 0.03f, z, 0.0015f, 0.004f, 0.06f, C_GM); }
+        wbox(x + 0.0, y + 0.062f, z, 0.03f, 0.006f, 0.008f, C_GL);                              /* asa */
+        for (int i = 0; i < 5; i++) wbox(x - 0.03f + i * 0.015f, y + 0.058f, z + 0.045f, 0.006f, 0.004f, 0.006f, BRS);   /* cinta */
+    }
 }
 
 /* ---- inspeccion del arma (tipo Warzone): ladea el arma, la mano izquierda saca el cargador y lo gira para ver la bala, el arma da una vuelta completa y el cargador vuelve a entrar ----
@@ -16806,8 +16807,7 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
         wbox(0, -0.052f, 0.045f, 0.004f, 0.006f, 0.05f, GM); wbox(0, -0.04f, -0.005f, 0.0035f, 0.014f, 0.004f, GL);
         wbox(0, 0.004f, -0.17f, 0.017f, 0.017f, 0.075f, GM);
         if (magSeated) {
-            wbox(0, -0.085f, 0.035f, 0.019f, 0.05f, 0.023f, GD); wbox(0, -0.15f, 0.045f, 0.0195f, 0.025f, 0.023f, GD); wbox(0, -0.19f, 0.055f, 0.021f, 0.016f, 0.024f, GM);
-            wbox(0, -0.115f, 0.0125f, 0.016f, 0.012f, 0.002f, GL); wbox(-0.0195f, -0.12f, 0.04f, 0.0015f, 0.03f, 0.014f, GM);
+            m4Mag(0, -0.040f, 0.022f);
         }
     } else if (w == 2) {   /* ---- escopeta M37: 425 triangulos (SGM + SGP), la bomba sigue a la mano izquierda al montar ---- */
         if (reloading && u >= 0.72f) pumpZ = lh[2];
@@ -16832,7 +16832,7 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
         wbox(0, -0.06f, -0.09f, 0.021f, 0.035f, 0.022f, GD); wbox(0, -0.095f, -0.1f, 0.022f, 0.03f, 0.024f, GD);   /* empunadura */
         wbox(0, -0.05f, 0.04f, 0.004f, 0.006f, 0.05f, GM);
         wbox(0, 0.005f, -0.21f, 0.02f, 0.02f, 0.06f, GM);
-        if (magSeated) { wbox(0, -0.1f, 0.03f, 0.05f, 0.05f, 0.07f, GD); wbox(0, -0.052f, 0.03f, 0.046f, 0.004f, 0.066f, GM); wbox(-0.052f, -0.07f, 0.03f, 0.004f, 0.02f, 0.05f, GL); }
+        if (magSeated) { magItem(3, 0, -0.1f, 0.03f); wbox(-0.052f, -0.07f, 0.03f, 0.004f, 0.02f, 0.05f, GL); }
     }
     if (w == 0) handRPistol(AR); else handR(d->grip[0], d->grip[1] + 0.012f, d->grip[2] + 0.004f, AR, 0);      /* escopeta: sin cubos negros junto a la empunadura */      /* pistola: manos propias, medidas sobre el VP70 */
     float lx = lh[0], ly = lh[1], lz = lh[2];
