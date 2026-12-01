@@ -15031,7 +15031,7 @@ static float rndf(float a, float b) { return a + (rand() / (float)RAND_MAX) * (b
 enum { BN_PELVIS, BN_CHEST, BN_HEAD, BN_THIGH_L, BN_SHIN_L, BN_FOOT_L, BN_THIGH_R, BN_SHIN_R, BN_FOOT_R, BN_ARMS, BN_FORE_L, BN_WEAP, BN_N };
 typedef struct { float m[12]; } M34;                     /* matriz 3x4 por filas */
 typedef struct { float r[BN_N][3], t[BN_N][3], root[4]; } SkPose;     /* rotaciones (x,y,z), traslaciones, raiz: rotX, rotZ, y, z */
-typedef struct { float phase, legYaw, crouch, aim, run, spd, vfS, vsS, recoil, t, deadT, yawRate, prevYaw, air; int dead, deadKind, init, pist; } Rig;   /* pist: pistola = una sola mano */
+typedef struct { float phase, legYaw, crouch, aim, run, spd, vfS, vsS, recoil, t, deadT, yawRate, prevYaw, air; int dead, deadKind, init, pist; float sit; } Rig;   /* pist: pistola = una sola mano */
 typedef struct { float vx, vz, yaw, pitch, reloadU; int crouch, aim, fired, alive, air, prone; } RigIn;      /* prone: acostado boca abajo */
 #ifndef PRONE_CR
 #define PRONE_CR 2.17f      /* valor de "cr" acostado: la camara queda a ~0,5 m y la caja de impacto a ~0,45 m (las formulas de altura ya usan cr) */
@@ -15140,6 +15140,17 @@ static void rigDeadPose(const Rig *g, SkPose *o) {
     else { o->root[1] = (g->deadKind == 2 ? -1 : 1) * 1.50f * s2; o->root[2] = 0.30f * s2; }                       /* de costado */
 }
 /* Pose viva: marcha, carrera, direccion, agachado, apuntado, retroceso y recarga. */
+static void rigSitBlend(float k, SkPose *o) {      /* sentado en un banco: muslos al frente, piernas colgando, cadera baja (el asiento queda a ~0,38 m del suelo) */
+    k = clampf(k, 0, 1);
+    for (int i = 0; i < 2; i++) {
+        int th = i ? BN_THIGH_R : BN_THIGH_L, sh = i ? BN_SHIN_R : BN_SHIN_L, ft = i ? BN_FOOT_R : BN_FOOT_L;
+        o->r[th][0] = lerpf(o->r[th][0], 1.50f, k); o->r[sh][0] = lerpf(o->r[sh][0], -1.55f, k); o->r[ft][0] = lerpf(o->r[ft][0], 0.05f, k);
+        o->r[th][2] = lerpf(o->r[th][2], i ? -0.10f : 0.10f, k);      /* rodillas algo abiertas */
+    }
+    o->t[BN_PELVIS][1] = lerpf(o->t[BN_PELVIS][1], -0.33f, k); o->t[BN_PELVIS][2] = lerpf(o->t[BN_PELVIS][2], 0.10f, k);
+    o->r[BN_CHEST][0] = lerpf(o->r[BN_CHEST][0], 0.0f, k);
+    o->r[BN_ARMS][0] = lerpf(o->r[BN_ARMS][0], -0.75f, k);      /* el arma descansa entre las rodillas */
+}
 static void rigPose(const Rig *g, SkPose *o) {
     memset(o, 0, sizeof(*o));
     if (g->dead) { rigDeadPose(g, o); return; }
@@ -15177,6 +15188,7 @@ static void rigPose(const Rig *g, SkPose *o) {
         o->r[BN_FORE_L][0] = -1.30f - sw - 0.35f * g->aim; o->r[BN_FORE_L][2] = -0.12f; o->r[BN_FORE_L][1] = 0.10f;
         o->r[BN_ARMS][0] += 0.18f * (1 - g->aim);      /* el brazo de la pistola va un poco mas alto y extendido */
     }
+    if (g->sit > 0.001f) rigSitBlend(g->sit, o);
 }
 /* Apuntado vertical: reparte el pitch entre torso, cabeza y brazos (el arma queda alineada con la mira). */
 static void rigAimPitch(const Rig *g, SkPose *o, float pitch) {
@@ -16055,7 +16067,7 @@ static const Weapon W[5] = {
 };
 
 /* ---------- Estado de juego ---------- */
-enum { M_MENU, M_SETTINGS, M_PLAYING, M_ROUNDEND, M_PAUSE, M_END, M_OPTIONS, M_MP_MENU, M_MP_LOBBY, M_KEYS, M_CODE, M_LAB };
+enum { M_MENU, M_SETTINGS, M_PLAYING, M_ROUNDEND, M_PAUSE, M_END, M_OPTIONS, M_MP_MENU, M_MP_LOBBY, M_KEYS, M_CODE, M_LAB, M_INTRO };
 typedef struct { float x, y, z, vx, vy, vz, yaw, pitch, hp; int alive, ground; float noise, bob, cr; int crWant; int prone; } Player;      /* cr: 0 de pie, 1 agachado, PRONE_CR acostado; prone: esta acostado */
 static Rig pRig; static int pFired;      /* animacion del jugador (tercera persona) */
 typedef struct { float x, z, yaw, hp; int alive, state, burst; float react, fireCD, pause, strafe, strafeT, wx, wz, lkx, lkz, lost, timer, dead, step, walk, mv; int remote, wep, shots; float tx, ty, tz, tyaw, py, pitch; Rig rg; float cr, aimW, hitT, coverX, coverZ, coverT, peekT, px, pz, rlT; int crWant, cov, fireEv, rl, prone, proneP; short path[48]; int pn, pi; float pgx, pgz, repT, stuck; int dummy, unused; float armor, plateT; int plates, plating; float hearT; int lkl, wl, pgl; float dirT, skipT; int dirOk; float aiT, cmx, cmz, cspd, cface; int aiInit, lod, team, tgt; float shotT, tgT, brT; int fac; } Bot;      /* team: 0 enemigo, 1 aliado; tgt: objetivo (-1 jugador, >=0 bot, -2 ninguno); shotT: tiempo desde su ultimo disparo; tgT: tiempo hasta reelegir objetivo */      /* AI LOD: aiT = tiempo desde la ultima decision; cmx/cmz/cspd/cface = ultima direccion, velocidad y orientacion decididas */   /* lkl/wl/pgl: piso (0/1) de la ultima posicion conocida, del destino de patrulla y del camino; dummy: soldado quieto del modo secreto; unused: ranura libre */
@@ -19561,6 +19573,108 @@ static void drawBots(void) {
     rigBotLod = 0;
 }
 
+
+/* ---------- Intro de Battle Royale: el avion de transporte ----------
+ * 0-7,2 s  exterior: el avion emerge de las nubes de frente (cuatro motores, alas altas, cola en T)
+ * 7,7-14   bodega con luz roja: tu y 16 soldados sentados en los bancos (turbulencia)
+ * 14-18,4  luz verde: se levantan, caminan por el pasillo hacia la rampa trasera, que se abre; saltan al vacio
+ * 18,4-19,7 destello blanco y empieza la partida */
+#define INTRO_END 19.7f
+static float introT, introWhite; static Rig introRig[BR_BOTS + 1];
+static void introPlane(float px, float py, float pz) {      /* modelo del avion: nariz hacia +z; unos 33 m de largo y 31 m de envergadura */
+    const u32c BODY = RGBA(150, 156, 160, 255), WING = RGBA(136, 142, 148, 255), ENG = RGBA(106, 112, 118, 255), WIN = RGBA(24, 30, 38, 255), DK = RGBA(30, 30, 34, 255), BEL = RGBA(122, 128, 132, 255), RED = RGBA(200, 40, 40, 255);
+#define PB(x, y, z, hx, hy, hz, yw, c) obox(px + (x), py + (y), pz + (z), hx, hy, hz, yw, c)
+    PB(0, 0, 0, 2.0f, 2.1f, 12, 0, BODY);
+    PB(0, -0.2f, 13.5f, 1.7f, 1.8f, 1.5f, 0, BODY); PB(0, -0.4f, 15.2f, 1.2f, 1.4f, 1.2f, 0, BODY); PB(0, -0.5f, 16.5f, 0.7f, 0.9f, 0.5f, 0, BODY);
+    PB(-0.95f, 0.45f, 16.45f, 0.22f, 0.28f, 0.06f, 0, WIN); PB(0.95f, 0.45f, 16.45f, 0.22f, 0.28f, 0.06f, 0, WIN);      /* parabrisas */
+    PB(-1.2f, 0.9f, 14.6f, 0.06f, 0.3f, 0.5f, 0, WIN); PB(1.2f, 0.9f, 14.6f, 0.06f, 0.3f, 0.5f, 0, WIN);
+    PB(-2.25f, -1.6f, 0, 0.9f, 0.9f, 7, 0, BEL); PB(2.25f, -1.6f, 0, 0.9f, 0.9f, 7, 0, BEL);      /* carenas del tren */
+    PB(-8.6f, 1.4f, 0.2f, 7.2f, 0.18f, 2.3f, -0.30f, WING); PB(8.6f, 1.4f, 0.2f, 7.2f, 0.18f, 2.3f, 0.30f, WING);      /* alas altas, hacia atras */
+    PB(-15.4f, 2.2f, -2.1f, 0.1f, 0.8f, 0.5f, 0, WING); PB(15.4f, 2.2f, -2.1f, 0.1f, 0.8f, 0.5f, 0, WING);
+    for (int i = 0; i < 4; i++) {      /* cuatro motores bajo las alas */
+        float ex = (i < 2 ? -1 : 1) * ((i & 1) ? 10.4f : 5.2f), ez = (i & 1) ? 1.3f : 2.6f;
+        PB(ex, 0.2f, ez, 0.75f, 0.75f, 1.8f, 0, ENG); PB(ex, 0.2f, ez + 1.85f, 0.55f, 0.55f, 0.08f, 0, DK); PB(ex, 1.0f, ez, 0.2f, 0.6f, 1.0f, 0, WING);
+    }
+    PB(0, 0.9f, -14.0f, 1.8f, 1.7f, 2.2f, 0, BODY); PB(0, 1.6f, -17.0f, 1.3f, 1.2f, 1.4f, 0, BODY);      /* cola */
+    PB(0, 4.2f, -17.0f, 0.25f, 2.4f, 2.4f, 0, BODY); PB(0, 7.2f, -18.4f, 0.25f, 1.6f, 1.8f, 0, BODY); PB(0, 8.9f, -19.6f, 5.6f, 0.15f, 1.5f, 0, WING);      /* deriva y estabilizador en T */
+    PB(0, 3.0f, 11.5f, 0.05f, 0.9f, 0.05f, 0, DK);      /* antena */
+    PB(-15.45f, 1.4f, -1.8f, 0.08f, 0.08f, 0.08f, 0, RED);
+#undef PB
+}
+static void introBay(float t, float tr, float tg, float tb, u32c lamp, float doorU) {      /* bodega de carga: 5 m de ancho, 19 m de largo, bancos con red a los lados */
+#define IB(x, y, z, hx, hy, hz, c) obox((x), (y), (z), hx, hy, hz, 0, RGBA((int)(CR(c) * tr), (int)(CG(c) * tg), (int)(CB(c) * tb), 255))
+    (void)t;
+    const u32c FLO = RGBA(84, 86, 88, 255), WAL = RGBA(112, 116, 118, 255), RIB = RGBA(70, 74, 76, 255), SEAT = RGBA(60, 66, 56, 255), WEB = RGBA(176, 96, 52, 255), FRM = RGBA(48, 50, 52, 255);
+    IB(0, -0.15f, 0, 2.5f, 0.15f, 9.3f, FLO); IB(0, 3.85f, 0, 2.5f, 0.15f, 9.3f, WAL);
+    IB(-2.5f, 1.85f, 0, 0.15f, 2.0f, 9.3f, WAL); IB(2.5f, 1.85f, 0, 0.15f, 2.0f, 9.3f, WAL);
+    for (int z = -8; z <= 8; z += 2) { IB(-2.3f, 1.85f, (float)z, 0.12f, 1.95f, 0.18f, RIB); IB(2.3f, 1.85f, (float)z, 0.12f, 1.95f, 0.18f, RIB); IB(0, 3.7f, (float)z, 2.4f, 0.14f, 0.18f, RIB); }
+    for (int sd = -1; sd <= 1; sd += 2) { IB(sd * 1.95f, 0.30f, 0, 0.38f, 0.08f, 8.3f, SEAT); IB(sd * 2.0f, 0.12f, 0, 0.30f, 0.12f, 8.3f, FRM); IB(sd * 2.25f, 0.85f, 0, 0.05f, 0.4f, 8.3f, WEB); }
+    IB(0, 1.85f, 9.4f, 2.5f, 2.0f, 0.15f, WAL);                                                     /* mamparo delantero */
+    IB(0, 1.85f + 3.8f * doorU, -9.4f, 2.4f, 1.9f, 0.12f, RIB);                                     /* compuerta trasera: sube al abrirse */
+    obox(0, 2.0f, -9.9f, 3.5f, 3.2f, 0.05f, 0, RGBA(228, 234, 246, 255));                           /* el vacio, blanco de luz, tras la compuerta */
+    for (int z = -6; z <= 6; z += 4) for (int sd = -1; sd <= 1; sd += 2) obox(sd * 2.2f, 3.68f, (float)z, 0.12f, 0.06f, 0.3f, 0, lamp);      /* lamparas */
+#undef IB
+}
+static void introUpdate(float dt, const Pad *pd) {
+    introT += dt;
+    if (pd && (pd->pressed & (B_CROSS | B_START)) && introT > 0.8f && introT < INTRO_END - 0.1f) introT = INTRO_END;      /* X o START: omitir */
+    if (introT >= INTRO_END) { startBR(); introWhite = 1.0f; }
+}
+static void introStart(void) {
+    memset(introRig, 0, sizeof(introRig)); introT = 0; introWhite = 0; curMap = MAP_ISLAND; brOn = 0; sandbox = 0; mode = M_INTRO; sel = 0;
+}
+static void drawIntro(float dt) {
+    float t = introT, u = SH / 224.0f;
+    camRoll = 0; camFovAdd = 0;
+    if (t < 7.4f) {      /* ---- exterior: el avion sale de las nubes y viene de frente ---- */
+        setCamera(0, 2.0f, 0, 0.03f * sinf(t * 0.5f), 0.11f + 0.015f * sinf(t * 0.7f));
+        for (int gx = 0; gx < 6; gx++) for (int gz = 0; gz < 7; gz++) {      /* capa de nubes: bloques blancos con la cima irregular */
+            float top = -1.6f + 1.4f * sinf(gx * 2.1f + gz * 1.3f), cx = -110.0f + gx * 44.0f, cz = -30.0f - gz * 38.0f;
+            obox(cx, top - 5.0f, cz, 24, 5, 22, 0, ((gx + gz) & 1) ? RGBA(216, 222, 234, 255) : RGBA(204, 210, 224, 255));
+        }
+        float D = 100.0f - 9.0f * t, py = lerpf(-10.0f, 5.5f, sstep(1.0f, 5.5f, t));
+        introPlane(0.4f * sinf(t * 0.6f), py, -D);
+    } else {             /* ---- interior ---- */
+        float ti = t - 7.7f, tr, tg, tb; u32c lamp;
+        int green = t >= 14.0f;
+        if (!green) { float fl = 0.80f + 0.20f * sinf(t * 3.1f) * sinf(t * 1.3f); tr = fl; tg = 0.20f * fl; tb = 0.16f * fl; lamp = RGBA(255, 60, 50, 255); }
+        else { tr = 0.22f; tg = 1.0f; tb = 0.30f; lamp = RGBA(90, 255, 110, 255); }
+        float door = sstep(16.2f, 17.6f, t);
+        /* camara: sentado en el banco izquierdo mirando al otro lado; se levanta, se gira a la rampa y camina */
+        float st = sstep(14.3f, 15.0f, t), yw = lerpf(-1.5708f + 0.35f * sinf(ti * 0.5f), 0.0f, sstep(14.4f, 15.4f, t)), cx = lerpf(-1.95f, 0.0f, sstep(14.6f, 15.4f, t));
+        float cz = 0.85f - 3.0f * fmaxf(0.0f, t - 15.2f); if (cz < -8.6f) cz = -8.6f;
+        setCamera(cx, lerpf(1.25f, 1.62f, st) + 0.012f * sinf(t * 23.0f) + (t > 15.2f ? 0.04f * sinf(t * 9.0f) : 0.0f), cz, yw, -0.03f + 0.006f * sinf(t * 17.0f));
+        camRoll = 0.012f * sinf(t * 7.0f);
+        introBay(t, tr, tg, tb, lamp, door);
+        /* los 16 soldados: asientos 0-8 a la izquierda (el 3 es el tuyo), 9-16 a la derecha */
+        static const int WEPS[8] = { 1, 4, 1, 2, 3, 1, 4, 0 };
+        float zs[17], xs[17], ys0[17]; for (int sl = 0; sl < 17; sl++) { zs[sl] = sl < 9 ? 3.4f - 0.85f * sl : 3.0f - 0.85f * (sl - 9); xs[sl] = sl < 9 ? -1.95f : 1.95f; ys0[sl] = sl < 9 ? -1.5708f : 1.5708f; }
+        for (int sl = 0, bi = 0; sl < 17; sl++) {
+            if (sl == 3) continue;
+            int i = bi++, rank = 0; for (int o = 0; o < 17; o++) if (o != 3 && (zs[o] < zs[sl] || (zs[o] == zs[sl] && o < sl))) rank++;
+            Rig *g = &introRig[i]; g->t += dt;
+            float ts = 14.3f + 0.05f * i, tw = fmaxf(ts + 1.0f, 15.2f + 0.2f * rank), wk = t > tw ? t - tw : 0.0f;
+            float lane = sl < 9 ? -0.75f : 0.75f, x = lerpf(xs[sl], lane, sstep(tw, tw + 0.5f, t)), z = zs[sl] - 3.0f * wk, y = 0.0f, yaw = lerpf(ys0[sl], 0.0f, sstep(ts + 0.4f, ts + 1.1f, t));
+            g->sit = 1.0f - sstep(ts, ts + 0.7f, t); g->spd = wk > 0 ? 3.4f : 0.0f; g->run = 0.4f; g->phase += g->spd * dt * 2.1f;
+            if (z < -9.2f) { float vt = (-9.2f - z) / 3.0f; y = -4.9f * vt * vt * 2.0f - 1.5f * vt; if (y < -25.0f) continue; }      /* salta por la rampa y cae */
+            drawRig(&voxM[S.skin < 3 ? S.skin : i % 3], g, 0.0f, -1.0f, WEPS[i & 7], x, y, z, yaw, tr * 1.1f, tg * 1.1f, tb * 1.1f, 0);
+        }
+    }
+    /* ---- cine: barras, textos y fundidos ---- */
+    gfx_rect(0, 0, SW, SH * 0.10f, RGBA(0, 0, 0, 255)); gfx_rect(0, SH * 0.90f, SW, SH, RGBA(0, 0, 0, 255));
+    if (t > 1.2f && t < 6.6f) {
+        drawText(SW * 0.07f, SH * 0.70f, u * 2.2f, "ISLA SINIESTRA", RGBA(232, 236, 233, 255));
+        drawText(SW * 0.07f, SH * 0.70f + 20 * u, u * 0.8f, "OPERACION: ULTIMO EN PIE", RGBA(200, 206, 212, 255));
+        drawText(SW * 0.07f, SH * 0.70f + 28 * u, u * 0.8f, "17 JUGADORES   BATTLE ROYALE", RGBA(200, 206, 212, 255));
+    }
+    if (t >= 8.5f && t < 14.2f) { char b[40]; snprintf(b, 40, "SALTO EN %d", (int)ceilf(14.2f - t)); drawTextC(SW * 0.5f, SH * 0.80f, u * 1.4f, b, RGBA(255, 120, 110, 255)); }
+    else if (t >= 14.2f && t < 18.4f) drawTextC(SW * 0.5f, SH * 0.80f, u * 1.6f, "A SALTAR", RGBA(120, 255, 140, 255));
+    if (t > 1.0f) drawText(SW - 70 * u, SH * 0.90f + 3 * u, u * 0.7f, "X OMITIR", RGBA(160, 170, 176, 255));
+    float a = t < 7.2f ? fmaxf(1 - sstep(0, 0.9f, t), sstep(6.4f, 7.2f, t)) : (t < 7.7f ? 1.0f : 1 - sstep(7.7f, 8.5f, t));
+    if (a > 0.001f) gfx_rect(0, 0, SW, SH, RGBA(0, 0, 0, (int)(a * 255)));
+    float w = sstep(18.0f, 19.2f, t); if (w > 0.001f) gfx_rect(0, 0, SW, SH, RGBA(255, 255, 255, (int)(w * 255)));
+}
+
 static float dbgYaw = 0;   /* solo para pruebas */
 static float charAnim(const Pad *pd, float dt) {
     float f0 = -sinf(P.yaw), f1 = -cosf(P.yaw);
@@ -20513,12 +20627,12 @@ static Vid vidCur = { 2, 50, 0 }, vidNew = { 2, 50, 0 };
 static const Vid VID_DEF = { 2, 50, 0 };
 static int optsFrom = M_MENU, editing, ovl, edCur;
 #ifdef PS2_ONLINE
-static const int MAIN_ACT[] = { 0, 1, 2 }, PAUSE_ACT[] = { 0, 1, 3 };      /* en PS2 no hay OPCIONES de video ni SALIR */
-#define MAIN_N 3
+static const int MAIN_ACT[] = { 0, 5, 1, 2 }, PAUSE_ACT[] = { 0, 1, 3 };      /* en PS2 no hay OPCIONES de video ni SALIR */
+#define MAIN_N 4
 #define PAUSE_N 3
 #else
-static const int MAIN_ACT[] = { 0, 1, 2, 3, 4 }, PAUSE_ACT[] = { 0, 1, 2, 3 };
-#define MAIN_N 5
+static const int MAIN_ACT[] = { 0, 5, 1, 2, 3, 4 }, PAUSE_ACT[] = { 0, 1, 2, 3 };
+#define MAIN_N 6
 #define PAUSE_N 4
 #endif
 static int cfgI(const char *v) { int sg = 1, r = 0; if (*v == '-') { sg = -1; v++; } while (*v >= '0' && *v <= '9') { r = r * 10 + (*v - '0'); v++; } return r * sg; }
@@ -20871,6 +20985,7 @@ void game_frame(const Pad *pd, float dt) {
         if (pd->pressed & B_CROSS) {
             switch (MAIN_ACT[sel]) {
             case 0: startMatch(); break;
+            case 5: introStart(); break;      /* BATTLE ROYALE */
             case 1: mode = M_MP_MENU; sel = 2; nbots = 0; break;
             case 2: settingsFrom = M_MENU; mode = M_SETTINGS; sel = 0; break;
             case 3: optsFrom = M_MENU; vidNew = vidCur; mode = M_OPTIONS; sel = 0; break;
@@ -20879,8 +20994,10 @@ void game_frame(const Pad *pd, float dt) {
         }
 #else
         orbit += dt * 0.08f; menuNav(pd, 3);
-        if (pd->pressed & B_CROSS) { if (sel == 0) startMatch(); else if (sel == 1) startBR(); else { settingsFrom = M_MENU; mode = M_SETTINGS; sel = 0; } }
+        if (pd->pressed & B_CROSS) { if (sel == 0) startMatch(); else if (sel == 1) introStart(); else { settingsFrom = M_MENU; mode = M_SETTINGS; sel = 0; } }
 #endif
+    } else if (mode == M_INTRO) {
+        introUpdate(dt, pd);
     } else if (mode == M_CODE) {
         orbit += dt * 0.08f; if (codeBad > 0) codeBad -= dt;
         if (pd->pressed & B_LEFT) codePos = (codePos + 3) % 4;
@@ -20994,6 +21111,7 @@ void game_frame(const Pad *pd, float dt) {
     }
     PF(PF_MISC);
     gfx_begin(SKY);
+    if (mode == M_INTRO) { drawIntro(dt); goto introDone; }
     if (inGame) {
         float bob = P.ground ? sinf(P.bob * 2) * 0.035f * clampf(sqrtf(P.vx * P.vx + P.vz * P.vz) / 5, 0, 1) : 0;
         { /* sensacion de movimiento: inclinacion lateral al desplazarse y apertura de campo al correr */
@@ -21054,7 +21172,7 @@ void game_frame(const Pad *pd, float dt) {
     if (mode == M_MENU) {
         drawMenuBg(); drawTitle();
 #ifdef PC_ONLINE
-        const char *all[] = { "PARTIDA RAPIDA", "MULTIJUGADOR ONLINE", "CONFIGURACION", "OPCIONES", "SALIR DEL JUEGO" }, *it[5];
+        const char *all[] = { "PARTIDA RAPIDA", "MULTIJUGADOR ONLINE", "CONFIGURACION", "OPCIONES", "SALIR DEL JUEGO", "BATTLE ROYALE" }, *it[6];
         for (int i = 0; i < MAIN_N; i++) it[i] = all[MAIN_ACT[i]];
         drawList(it, NULL, MAIN_N, SH * 0.46f);
 #else
@@ -21182,6 +21300,8 @@ void game_frame(const Pad *pd, float dt) {
     }
     if (mpNoticeT > 0 && mode != M_PLAYING) drawTextC(SW * 0.5f, SH * 0.86f, t * 0.9f, mpNotice, RGBA(224, 128, 58, 255));
 #endif
+introDone:;
+    if (introWhite > 0 && mode != M_INTRO) { gfx_rect(0, 0, SW, SH, RGBA(255, 255, 255, (int)(clampf(introWhite, 0, 1) * 255))); introWhite -= dt * 0.9f; }      /* el destello de salto se disipa al empezar la partida */
     fpsDraw();
     PF(PF_HUD);
     pfDraw();
