@@ -15013,7 +15013,7 @@ const char *net_last_error(void);                          /* texto del ultimo f
 #define PI 3.14159265f
 static float arenaHalf = 30.0f, navC = 1.0f; static int ngv = 60;      /* mitad del lado de la arena (30 m; 60 m en la isla) y celdas de la rejilla de navegacion */
 #define HALF arenaHalf
-#define MAXBOX 2600
+#define MAXBOX 3600
 #define MAXBOT 16
 
 /* Aviso de autoria: tambien queda dentro del ejecutable */
@@ -15286,6 +15286,12 @@ static float brPx, brPz, brPA, brFlyT, brSx, brSz, brHx, brHz;      /* el avion:
 #define BR_ALT 600.0f
 #define BR_SPEED 30.0f
 #define BR_FLYT 40.0f
+/* Battle Royale: cajas de botin (las armas se consiguen abriendolas). ccX..: posibles sitios (los llena mapIsland); crX..: las cajas de la partida. */
+#define CCMAX 200
+static float ccX[CCMAX], ccY[CCMAX], ccZ[CCMAX]; static int ncc;
+static void ccAdd(float x, float y, float z) { if (ncc < CCMAX) { ccX[ncc] = x; ccY[ncc] = y; ccZ[ncc] = z; ncc++; } }
+static float crX[CCMAX], crY[CCMAX], crZ[CCMAX], crYaw[CCMAX], crT[CCMAX]; static unsigned char crW[CCMAX], crSt[CCMAX]; static int ncr, crNear = -1; static float crHold;
+static int brHave[5] = { 1, 1, 1, 1, 1 };      /* armas que tienes (en Battle Royale empiezas solo con la pistola) */
 
 /* ---- ayudas de construccion ---- */
 #define B(x, z, w, d, h, c) addBox((x), (z), (w), (d), (h), (c))
@@ -15518,7 +15524,7 @@ static float forestK(float x, float z) { return sinf(x * 0.011f + 1.2f) * sinf(z
 static int landOK(float x, float z, float m) { float r = sqrtf(x * x + z * z); return r < coastR(x, z) - m; }
 static unsigned int hsd = 7u;
 static float hrnd(void) { hsd = hsd * 1664525u + 1013904223u; return (hsd >> 8) / 16777216.0f; }
-static void bld(float cx, float cz, float w, float d, float h, u32c wall, u32c roof, int doors) { if (!landOK(cx, cz, 8)) return; room(cx, cz, w, d, h, wall, doors, 0); addBoxY(cx, cz, w + 0.6f, d + 0.6f, h, h + 0.35f, roof); }
+static void bld(float cx, float cz, float w, float d, float h, u32c wall, u32c roof, int doors) { if (!landOK(cx, cz, 8)) return; room(cx, cz, w, d, h, wall, doors, 0); addBoxY(cx, cz, w + 0.6f, d + 0.6f, h, h + 0.35f, roof); if (w > 9 && d > 7 && hrnd() < 0.4f) ccAdd(cx, 0, cz); }
 static void hangar(float x, float z, float w, float d, float h, u32c c, u32c roof) {      /* abierto por el lado +z */
     if (!landOK(x, z, 8)) return;
     addBox(x, z - d / 2, w, 0.8f, h, c); addBox(x - w / 2, z, 0.8f, d, h, c); addBox(x + w / 2, z, 0.8f, d, h, c); addBoxY(x, z, w + 0.8f, d + 0.8f, h, h + 0.4f, roof);
@@ -15605,15 +15611,57 @@ static void zStation(float cx, float cz) {
     bld(cx - 12, cz - 6, 16, 10, 4, WL, RF, 2); addBoxY(cx + 10, cz + 8, 14, 8, 4.2f, 4.6f, RF); addBox(cx + 5, cz + 8, 0.6f, 0.6f, 4.2f, WL); addBox(cx + 15, cz + 8, 0.6f, 0.6f, 4.2f, WL);
     addBox(cx + 10, cz + 8, 1.0f, 3.2f, 1.0f, RGBA(160, 160, 160, 255));
 }
+static int blockedAt(float x, float z, float feet, float r);
+static void wallHY(float z, float xa, float xb, float bot, float top, u32c c) { addBoxY((xa + xb) * .5f, z, xb - xa, .8f, bot, top, c); }
+static void wallVY(float x, float za, float zb, float bot, float top, u32c c) { addBoxY(x, (za + zb) * .5f, .8f, zb - za, bot, top, c); }
+static void roomY(float cx, float cz, float w, float d, float bot, float top, u32c c, int doors) {      /* igual que room(), pero a otra altura */
+    float x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2, g = 1.7f;
+    if (doors & 1) { wallHY(z0, x0, cx - g, bot, top, c); wallHY(z0, cx + g, x1, bot, top, c); } else wallHY(z0, x0, x1, bot, top, c);
+    if (doors & 2) { wallHY(z1, x0, cx - g, bot, top, c); wallHY(z1, cx + g, x1, bot, top, c); } else wallHY(z1, x0, x1, bot, top, c);
+    if (doors & 4) { wallVY(x0, z0 + .4f, cz - g, bot, top, c); wallVY(x0, cz + g, z1 - .4f, bot, top, c); } else wallVY(x0, z0 + .4f, z1 - .4f, bot, top, c);
+    if (doors & 8) { wallVY(x1, z0 + .4f, cz - g, bot, top, c); wallVY(x1, cz + g, z1 - .4f, bot, top, c); } else wallVY(x1, z0 + .4f, z1 - .4f, bot, top, c);
+}
+static void istruct(float cx, float cz, float w, float d) {      /* edificio en obra: solo la estructura, dos pisos de 3,4 m con escalera interior, sin detalles */
+    if (!landOK(cx, cz, 12)) return;
+    const u32c C = RGBA(158, 160, 158, 255), SL = RGBA(128, 130, 130, 255); const float H = 3.4f, T = 3.7f;
+    room(cx, cz, w, d, H, C, 2 | 4 | 8, 0);
+    float ix0 = cx - w / 2 + 0.4f, ix1 = cx + w / 2 - 0.4f, iz0 = cz - d / 2 + 0.4f, iz1 = cz + d / 2 - 0.4f, rise = T / 7.0f;
+    for (int k = 0; k < 7; k++) addBoxY(ix0 + 0.3f + 0.6f * k, iz0 + 1.0f, 0.6f, 2.0f, 0, rise * (k + 1), SL);      /* escalera pegada a la pared oeste: 7 peldanos */
+    addBoxY((ix0 + 3.6f + ix1) * .5f, cz, ix1 - ix0 - 3.6f, iz1 - iz0, H, T, SL);      /* losa del piso de arriba, con hueco sobre la escalera */
+    addBoxY(ix0 + 1.8f, (iz0 + 2.0f + iz1) * .5f, 3.6f, iz1 - iz0 - 2.0f, H, T, SL);
+    roomY(cx, cz, w, d, T, T + H, C, 2 | 8);
+    addBoxY(cx, cz, w + 0.6f, d + 0.6f, T + H, T + H + 0.4f, SL);
+    ccAdd(cx + 2.0f, 0, cz + 2.0f); ccAdd(cx + 2.0f, T, cz + 1.0f);
+}
+static float plX[96], plZ[96]; static int npl;
+static int placeOK(float x, float z, float minD) {
+    if (!landOK(x, z, 30) || poiAt(x, z, 22) >= 0 || roadDist(x, z) < 14 || forestK(x, z) > 0.15f) return 0;
+    for (int i = 0; i < npl; i++) { float dx = x - plX[i], dz = z - plZ[i]; if (dx * dx + dz * dz < minD * minD) return 0; }
+    return 1;
+}
 static void mapIsland(void) {
-    hsd = 20261130u;
+    hsd = 20261130u; ncc = 0; npl = 0;
     zCity(POI[0][0], POI[0][1]); zAirport(POI[1][0], POI[1][1]); zPort(POI[2][0], POI[2][1]); zBase(POI[3][0], POI[3][1]); zFactory(POI[4][0], POI[4][1]);
     zFarm(POI[5][0], POI[5][1]); zVillage(POI[6][0], POI[6][1]); zPower(POI[7][0], POI[7][1]); zCamp(POI[8][0], POI[8][1]); zStation(POI[9][0], POI[9][1]);
+    {   /* fuera de las zonas: edificios en obra accesibles y casas sueltas */
+        const u32c HW[4] = { RGBA(200, 190, 168, 255), RGBA(176, 140, 112, 255), RGBA(190, 196, 190, 255), RGBA(150, 160, 170, 255) }, HR = RGBA(110, 70, 58, 255);
+        int ns = 0, nh = 0;
+        for (int n = 0; n < 8000 && (ns < 8 || nh < 34); n++) {
+            float x = (hrnd() * 2 - 1) * 480, z = (hrnd() * 2 - 1) * 480;
+            if (ns < 8 && placeOK(x, z, 60)) { istruct(x, z, 14 + hrnd() * 4, 12 + hrnd() * 3); plX[npl] = x; plZ[npl++] = z; ns++; }
+            else if (nh < 34 && placeOK(x, z, 38)) { float w = 7 + hrnd() * 3, d = 6 + hrnd() * 3; bld(x, z, w, d, 3.2f, HW[(int)(hrnd() * 4)], HR, rdoor()); ccAdd(x, 0, z); plX[npl] = x; plZ[npl++] = z; nh++; }
+        }
+        for (int p = 0; p < NPOI; p++) for (int k = 0; k < 3; k++) {      /* cajas sueltas dentro de cada zona */
+            float a = hrnd() * 6.2832f, r = POI[p][2] * (0.2f + 0.6f * hrnd()), x = POI[p][0] + cosf(a) * r, z = POI[p][1] + sinf(a) * r;
+            if (landOK(x, z, 6) && !blockedAt(x, z, 0, 0.9f)) ccAdd(x, 0, z);
+        }
+    }
     const u32c TRUNK = RGBA(70, 50, 36, 255), LEAF = RGBA(34, 74, 40, 255), LEAF2 = RGBA(46, 94, 50, 255), ROCK = RGBA(112, 110, 104, 255);
     int rocks = 0, trees = 0;
     for (int n = 0; n < 9000 && (rocks < 80 || trees < 520); n++) {      /* bosques en manchas y rocas sueltas en los campos; nada dentro de las zonas ni sobre las carreteras */
         float x = (hrnd() * 2 - 1) * 500, z = (hrnd() * 2 - 1) * 500, fs = hrnd();
         if (!landOK(x, z, 28) || poiAt(x, z, 14) >= 0 || roadDist(x, z) < 9) continue;
+        { int nb = 0; for (int q = 0; q < npl; q++) { float dx = x - plX[q], dz = z - plZ[q]; if (dx * dx + dz * dz < 14.0f * 14.0f) { nb = 1; break; } } if (nb) continue; }      /* sin arboles sobre los edificios */
         if (forestK(x, z) > 0.15f) { if (trees >= 520) continue; trees++; addBox(x, z, 0.8f, 0.8f, 3.6f, TRUNK); addBoxY(x, z, 3.4f + fs * 1.4f, 3.4f + fs * 1.4f, 3.6f, 6.4f, fs > 0.5f ? LEAF : LEAF2); }
         else if (fs < 0.05f) { if (rocks >= 80) continue; rocks++; addBox(x, z, 2.0f + fs * 40, 2.0f + fs * 30, 1.0f + fs * 24, ROCK); }
     }
@@ -16376,7 +16424,7 @@ static void spawnBots(void) {      /* el jugador ya esta colocado: los soldados 
     }
 }
 static void resetAmmo(void) {
-    for (int i = 0; i < 5; i++) { ammoMag[i] = W[i].mag; ammoRes[i] = W[i].reserve; }
+    for (int i = 0; i < 5; i++) { ammoMag[i] = W[i].mag; ammoRes[i] = W[i].reserve; brHave[i] = 1; }
     wsel = 0; wCD = wReload = wSwap = wKick = wFlash = 0; firedLatch = 0; wInsOn = 0; wInsU = 0;
 #ifdef PS2_ONLINE
     bfAds = bfBloom = bfShake = bfSprA = bfNadeT = 0; bfStam = 1; bfSprint = bfStamLock = bfNadePend = 0; bfNadeSt = 0; bfNadeU = bfThrowT = 0; bfNades = netMode ? 0 : 2; bfSmokes = netMode ? 0 : 2; bfNadeKind = 0;
@@ -16432,6 +16480,41 @@ static void brSpawnBots(void) {      /* 16 soldados dentro del avion; saltan en 
         b->strafe = (rand() & 1) ? 1 : -1; b->strafeT = 1; b->fireCD = 0.5f; b->wep = botPickWep(i);
     }
 }
+static void brCrateInit(void) {      /* reparte las armas en las cajas */
+    ncr = 0; crNear = -1; crHold = 0;
+    for (int i = 0; i < ncc && ncr < CCMAX; i++) {
+        float r = rndf(0, 1); int w = r < 0.36f ? 1 : (r < 0.60f ? 2 : (r < 0.72f ? 3 : 4));      /* rifle 36%, escopeta 24%, ametralladora 12%, AK-47 28% */
+        crX[ncr] = ccX[i]; crY[ncr] = ccY[i]; crZ[ncr] = ccZ[i]; crYaw[ncr] = rndf(0, 6.2832f); crW[ncr] = (unsigned char)w; crSt[ncr] = 0; crT[ncr] = 0; ncr++;
+    }
+}
+static void brCrateOpen(int i) {
+    int w = crW[i]; crSt[i] = 1; crT[i] = 0; char b[48];
+    if (!brHave[w]) { brHave[w] = 1; ammoMag[w] = W[w].mag; ammoRes[w] = W[w].reserve; wsel = w; wReload = 0; wSwap = SWAP_T; snprintf(b, 48, "OBTUVISTE: %s", W[w].name); setBanner(b, "", 1.8f); }
+    else { ammoRes[w] += W[w].mag * 2; if (ammoRes[w] > W[w].reserve * 2) ammoRes[w] = W[w].reserve * 2; snprintf(b, 48, "MUNICION: %s", W[w].name); setBanner(b, "", 1.8f); }
+    snd_play(SND_PIN, 0.9f);
+}
+static void brCrateUpdate(const Pad *pd, float dt, int active) {      /* mantener CUADRADO junto a una caja cerrada para abrirla */
+    crNear = -1; if (!brOn || !P.alive || brAir) { crHold = 0; return; }
+    float bd = 2.2f * 2.2f;
+    for (int i = 0; i < ncr; i++) {
+        if (crSt[i] == 1) { crT[i] += dt; continue; }
+        float dx = crX[i] - P.x, dz = crZ[i] - P.z, d2 = dx * dx + dz * dz; if (d2 < bd && fabsf(crY[i] - P.y) < 1.8f) { bd = d2; crNear = i; }
+    }
+    if (crNear >= 0 && active && (pd->down & B_SQUARE)) { crHold += dt; if (crHold >= 1.2f) { brCrateOpen(crNear); crHold = 0; crNear = -1; } }
+    else crHold = 0;
+}
+static void drawCrates(void) {
+    const u32c WOOD = RGBA(104, 84, 52, 255), LID = RGBA(120, 98, 60, 255), BAND = RGBA(60, 64, 58, 255), BEAM = RGBA(255, 214, 90, 255);
+    float lim = 70.0f; if (brAir) return;
+    for (int i = 0; i < ncr; i++) {
+        float dx = crX[i] - camX, dz = crZ[i] - camZ; if (dx * dx + dz * dz > lim * lim) continue;
+        float x = crX[i], y = crY[i], z = crZ[i], yw = crYaw[i];
+        obox(x, y + 0.3f, z, 0.6f, 0.3f, 0.38f, yw, WOOD);
+        obox(x, y + 0.2f, z, 0.62f, 0.05f, 0.4f, yw, BAND); obox(x, y + 0.5f, z, 0.62f, 0.05f, 0.4f, yw, BAND);
+        if (crSt[i] == 0) { obox(x, y + 0.64f, z, 0.6f, 0.07f, 0.38f, yw, LID); obox(x, y + 3.0f, z, 0.05f, 2.4f, 0.05f, 0, BEAM); }
+        else { float s = sinf(yw), c = cosf(yw); obox(x - s * 0.40f, y + 0.9f, z - c * 0.40f, 0.6f, 0.38f, 0.04f, yw, LID); obox(x, y + 0.62f, z, 0.5f, 0.02f, 0.3f, yw, RGBA(30, 28, 24, 255)); }
+    }
+}
 static void startBR(void) {
     brOn = 1; if (!brBuilt) { curMap = MAP_ISLAND; buildWorld(); } brBuilt = 0; sandbox = 0;
     scoreMe = scoreBots = 0; roundNo = 1; kills = heads = deaths = 0; damageTaken = 0;
@@ -16440,7 +16523,8 @@ static void startBR(void) {
     brFlightInit();
     brCx = brCz = 0; brR = 480.0f; brPh = 0; brPhT = 0; brShrink = 0; brDmgT = 0;
     brSpawnBots(); brTot = nbots + 1; brPlace = 1;
-    resetAmmo(); freeze = 0.3f; afterT = 0; mode = M_PLAYING; hurtT = 0;
+    resetAmmo(); for (int i = 1; i < 5; i++) { brHave[i] = 0; ammoMag[i] = ammoRes[i] = 0; } brCrateInit();      /* solo la pistola; el resto, en cajas */
+    freeze = 0.3f; afterT = 0; mode = M_PLAYING; hurtT = 0;
     setBanner("ESTAS EN EL AVION", "PULSA X PARA SALTAR", 3.5f);
 }
 static void startMatch(void) {
@@ -16599,7 +16683,8 @@ static void startReload(void) {
     wReload = W[wsel].reload; snd_play(SND_RELOAD, 0.8f);
 }
 static void switchTo(int i) {
-    i = (i + 5) % 5;
+    int dir = i < wsel ? -1 : 1; i = (i + 5) % 5;
+    if (brOn) for (int k = 0; k < 5 && !brHave[i]; k++) i = (i + dir + 5) % 5;      /* en Battle Royale solo las armas que ya tienes */
     if (i == wsel || !P.alive) return;
     wsel = i; wReload = 0; wSwap = SWAP_T;
 }
@@ -17995,6 +18080,7 @@ static void brAirPlayer(const Pad *pd, float dt, int active) {      /* en el avi
 }
 static void updatePlayer(const Pad *pd, float dt, int canAct) {
     if (brAir && P.alive) { brAirPlayer(pd, dt, mode == M_PLAYING && freeze <= 0); return; }
+    brCrateUpdate(pd, dt, canAct);
     float ix = canAct ? pd->lx : 0, iz = canAct ? -pd->ly : 0;
     float il = sqrtf(ix * ix + iz * iz); if (il > 1) { ix /= il; iz /= il; }
 #ifdef PS2_ONLINE
@@ -18151,7 +18237,7 @@ static void updateWeapon(const Pad *pd, float dt, int canAct) {
     if (!(pd->down & B_R1)) firedLatch = 0;
     if (trig && (W[wsel].autof || !firedLatch)) fireWeapon();
     if (!bfNadePend) {
-        if (pd->pressed & B_SQUARE) startReload();
+        if ((pd->pressed & B_SQUARE) && crNear < 0) startReload();      /* junto a una caja, CUADRADO es para abrirla */
         int dpadSw = B_LEFT | B_RIGHT;
 #ifdef PS2_ONLINE
         if (pd->down & B_L1) dpadSw = 0;           /* con L1 la cruceta izq/der es para asomarse */
@@ -20664,6 +20750,8 @@ static void drawHud(void) {
         if (brAir) { char ab[48]; float tt = SH / 224.0f;
             if (brAir == 1) snprintf(ab, 48, "X: SALTAR DEL AVION"); else if (brAir == 2) snprintf(ab, 48, "X: ABRIR PARACAIDAS   ALT %d M", (int)P.y); else snprintf(ab, 48, "PARACAIDAS   ALT %d M", (int)P.y);
             drawTextC(SW * 0.5f, SH * 0.78f, tt * 1.0f, ab, RGBA(255, 226, 120, 255)); }
+        if (crNear >= 0 && P.alive) { float tt = SH / 224.0f, bw = 40 * tt; drawTextC(SW * 0.5f, SH * 0.62f, tt * 0.9f, "MANTEN CUADRADO: ABRIR CAJA", RGBA(255, 226, 120, 255));
+            gfx_rect(SW * 0.5f - bw, SH * 0.62f + 11 * tt, SW * 0.5f + bw, SH * 0.62f + 14 * tt, RGBA(0, 0, 0, 160)); gfx_rect(SW * 0.5f - bw, SH * 0.62f + 11 * tt, SW * 0.5f - bw + 2 * bw * clampf(crHold / 1.2f, 0, 1), SH * 0.62f + 14 * tt, RGBA(255, 214, 90, 230)); }
         snprintf(buf, 64, "BATTLE ROYALE   VIVOS %d", aliveBots() + (P.alive ? 1 : 0)); drawTextC(SW * 0.5f, my * 0.7f, t * 1.0f, buf, RGBA(232, 236, 233, 255));
         { float zd = sqrtf((P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz)); int out = zd > brR, secs = brPh >= 6 ? 0 : (int)((brShrink ? BR_SHR[brPh] : BR_HOLD[brPh]) - brPhT);
           snprintf(buf, 64, brPh >= 6 ? "ZONA FINAL" : (brShrink ? "ZONA CERRANDOSE  %d S" : "ZONA SE CIERRA EN %d S"), secs < 0 ? 0 : secs); drawTextC(SW * 0.5f, my * 0.7f + 10 * t, t * 0.9f, buf, brShrink ? RGBA(224, 128, 58, 255) : RGBA(91, 180, 214, 255));
@@ -21344,6 +21432,7 @@ void game_frame(const Pad *pd, float dt) {
     drawBots();
     if (brFly) introPlane(brPx, BR_ALT, brPz, brPA);      /* el avion de transporte vuela sobre la isla */
     if (brAir == 3) obox(P.x, P.y + 4.2f, P.z, 2.6f, 0.14f, 2.6f, P.yaw, RGBA(196, 62, 52, 255));      /* tu paracaidas */
+    drawCrates();
     drawZone();      /* al final: es translucida y se mezcla con lo ya dibujado */
     PF(PF_BOTS);
 #ifdef PS2_ONLINE
