@@ -15011,9 +15011,9 @@ const char *net_last_error(void);                          /* texto del ultimo f
 #endif
 
 #define PI 3.14159265f
-static float arenaHalf = 30.0f; static int ngv = 60;      /* mitad del lado de la arena (30 m; 60 m en la isla) y celdas de la rejilla de navegacion */
+static float arenaHalf = 30.0f, navC = 1.0f; static int ngv = 60;      /* mitad del lado de la arena (30 m; 60 m en la isla) y celdas de la rejilla de navegacion */
 #define HALF arenaHalf
-#define MAXBOX 600
+#define MAXBOX 2600
 #define MAXBOT 16
 
 /* Aviso de autoria: tambien queda dentro del ejecutable */
@@ -15276,11 +15276,16 @@ typedef struct { float x, z; int up; } SpawnPt;      /* up = 1: aparece en el pi
 typedef struct { const char *name; u32c floorA, floorB, sky; int np, nb; SpawnPt ps[8], bs[24]; } MapDef;      /* ps: puntos donde puede aparecer el jugador; bs: donde pueden aparecer los bots */
 static int curMap = 0;
 /* ---- ISLA SINIESTRA / Battle Royale: costa irregular (el mar rodea la isla) y estado de la zona ---- */
-static float coastR(float x, float z) { float a = atan2f(z, x); return 50.0f + 4.0f * sinf(a * 3 + 1.0f) + 2.5f * sinf(a * 5 + 2.0f) + 1.5f * sinf(a * 9); }      /* radio de la isla en la direccion de (x,z): 42 a 58 m */
+static float coastR(float x, float z) { float a = atan2f(z, x); return 440.0f + 36.0f * sinf(a * 3 + 1.0f) + 22.0f * sinf(a * 5 + 2.0f) + 12.0f * sinf(a * 9); }      /* radio de la isla en la direccion de (x,z): 370 a 510 m */
 static int brOn;                                                    /* 1 = partida de Battle Royale */
 static float brCx, brCz, brR, brPhT, brFx, brFz, brFr, brTx, brTz, brTr, brDmgT; static int brPh, brShrink, brPlace, brTot;      /* zona: centro y radio actuales, fase, origen y destino del cierre */
-static const float BR_HOLD[6] = { 45, 35, 28, 22, 16, 12 }, BR_SHR[6] = { 28, 24, 20, 16, 12, 10 }, BR_END[6] = { 44, 32, 22, 13, 6, 2.5f };      /* espera y cierre de cada fase, radio al terminar */
+static const float BR_HOLD[6] = { 80, 60, 50, 40, 30, 20 }, BR_SHR[6] = { 60, 50, 40, 30, 22, 15 }, BR_END[6] = { 330, 230, 150, 85, 40, 12 };      /* espera y cierre de cada fase, radio al terminar */
 #define BR_BOTS 16
+static int brAir, brFly, brBuilt;                                   /* brAir: 0 en tierra, 1 dentro del avion, 2 caida libre, 3 paracaidas */
+static float brPx, brPz, brPA, brFlyT, brSx, brSz, brHx, brHz;      /* el avion: posicion, rumbo (angulo), tiempo de vuelo, inicio y direccion */
+#define BR_ALT 600.0f
+#define BR_SPEED 30.0f
+#define BR_FLYT 40.0f
 
 /* ---- ayudas de construccion ---- */
 #define B(x, z, w, d, h, c) addBox((x), (z), (w), (d), (h), (c))
@@ -15486,48 +15491,131 @@ static void mapOffice(void) {
     addBoxY(-6.5f, -17, 2.0f, 1.0f, OF_F, OF_F + 1.0f, PLANT); addBoxY(6.5f, 17, 2.0f, 1.0f, OF_F, OF_F + 1.0f, PLANT); addBoxY(-8, 0, 1.0f, 3.0f, OF_F, OF_F + 0.8f, SOFA); addBoxY(8, 0, 1.0f, 3.0f, OF_F, OF_F + 0.8f, SOFA);
 }
 
-/* 9: ISLA SINIESTRA (Battle Royale) - isla de selva oscura de ~100 m con templo en ruinas, faro, campamento militar, torres, avion estrellado, cabanas, muelle y cementerio */
+/* torre de vigia con escalera */
 static void islTower(float x, float z, int dx, u32c wood, u32c wood2) {      /* torre de vigia con escalera (peldanos de 0,5 m) hacia el lado dx */
     for (int s = 0; s < 5; s++) addBox(x + dx * (2.95f + 0.9f * (4 - s)), z, 0.9f, 2.4f, 0.5f * (s + 1), wood);
     addBoxY(x, z, 5, 5, 2.6f, 3.0f, wood);
     for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) addBox(x + a * 2.2f, z + b * 2.2f, 0.6f, 0.6f, 2.6f, wood2);
     addBoxY(x, z - 2.4f, 5, 0.2f, 3.0f, 4.0f, wood2); addBoxY(x, z + 2.4f, 5, 0.2f, 3.0f, 4.0f, wood2); addBoxY(x - dx * 2.4f, z, 0.2f, 5, 3.0f, 4.0f, wood2);
 }
+/* 9: ISLA SINIESTRA (Battle Royale) - isla de ~1000 m con zonas como en Warzone: ciudad, aeropuerto, puerto, base militar, fabrica, granja, pueblo, central electrica, campamento y gasolinera.
+ * Entre las zonas hay carreteras, campos abiertos y bosques en manchas (algunas partes quedan sin arboles). */
+#define NPOI 10
+static const float POI[NPOI][3] = { {0,0,115}, {-250,-220,125}, {210,270,105}, {300,-130,100}, {-290,60,100}, {-120,290,95}, {170,-290,95}, {-40,-330,90}, {330,110,70}, {-30,175,45} };      /* x, z, radio */
+static const char *POI_NAME[NPOI] = { "CIUDAD", "AEROPUERTO", "PUERTO", "BASE MILITAR", "FABRICA", "GRANJA", "PUEBLO", "CENTRAL ELECTRICA", "CAMPAMENTO", "GASOLINERA" };
+static const unsigned char ROADS[][2] = { {0,1},{0,2},{0,3},{0,4},{0,5},{0,6},{0,7},{0,8},{5,9},{9,0},{6,3},{7,6} };
+static float islSegDist(float px, float pz, float ax, float az, float bx, float bz) {
+    float dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = l2 > 0 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0; t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    float qx = ax + dx * t - px, qz = az + dz * t - pz; return sqrtf(qx * qx + qz * qz);
+}
+static float roadDist(float x, float z) {      /* distancia a la carretera mas cercana */
+    float best = 1e9f;
+    for (unsigned k = 0; k < sizeof(ROADS) / sizeof(ROADS[0]); k++) { const float *a = POI[ROADS[k][0]], *b = POI[ROADS[k][1]]; float d = islSegDist(x, z, a[0], a[1], b[0], b[1]); if (d < best) best = d; }
+    return best;
+}
+static int poiAt(float x, float z, float margin) { for (int i = 0; i < NPOI; i++) { float dx = x - POI[i][0], dz = z - POI[i][1], r = POI[i][2] + margin; if (dx * dx + dz * dz < r * r) return i; } return -1; }
+static float forestK(float x, float z) { return sinf(x * 0.011f + 1.2f) * sinf(z * 0.013f - 0.7f) + 0.5f * sinf((x + z) * 0.02f); }      /* >0,15: bosque */
+static int landOK(float x, float z, float m) { float r = sqrtf(x * x + z * z); return r < coastR(x, z) - m; }
+static unsigned int hsd = 7u;
+static float hrnd(void) { hsd = hsd * 1664525u + 1013904223u; return (hsd >> 8) / 16777216.0f; }
+static void bld(float cx, float cz, float w, float d, float h, u32c wall, u32c roof, int doors) { if (!landOK(cx, cz, 8)) return; room(cx, cz, w, d, h, wall, doors, 0); addBoxY(cx, cz, w + 0.6f, d + 0.6f, h, h + 0.35f, roof); }
+static void hangar(float x, float z, float w, float d, float h, u32c c, u32c roof) {      /* abierto por el lado +z */
+    if (!landOK(x, z, 8)) return;
+    addBox(x, z - d / 2, w, 0.8f, h, c); addBox(x - w / 2, z, 0.8f, d, h, c); addBox(x + w / 2, z, 0.8f, d, h, c); addBoxY(x, z, w + 0.8f, d + 0.8f, h, h + 0.4f, roof);
+}
+static int rdoor(void) { int a = 1 << (int)(hrnd() * 4), b = 1 << (int)(hrnd() * 4); return a | b; }
+static void zCity(float cx, float cz) {
+    const u32c WL[4] = { RGBA(176, 168, 150, 255), RGBA(150, 156, 160, 255), RGBA(168, 128, 104, 255), RGBA(124, 136, 148, 255) }, RF = RGBA(84, 86, 90, 255), CAR[4] = { RGBA(150, 40, 40, 255), RGBA(40, 70, 130, 255), RGBA(200, 200, 196, 255), RGBA(60, 60, 64, 255) };
+    for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+        float bx = cx + i * 44, bz = cz + j * 44;
+        if (!i && !j) { addBox(bx, bz, 16, 16, 34, WL[3]); addBoxY(bx, bz, 10, 10, 34, 46, WL[1]); addBox(bx, bz + 11, 5, 3, 1.1f, WL[0]); continue; }      /* torre central */
+        int n = 2 + ((i * 7 + j * 3 + 9) & 1);
+        for (int k = 0; k < n; k++) {
+            float w = 10 + hrnd() * 8, d = 9 + hrnd() * 7, h = 6 + hrnd() * 10, ox = k == 0 ? -9.0f : (k == 1 ? 9.0f : 0.0f), oz = k == 2 ? 11.0f : -8.0f;
+            bld(bx + ox, bz + oz, w, d, h, WL[(int)(hrnd() * 4)], RF, rdoor());
+        }
+    }
+    for (int k = 0; k < 24; k++) { int hz = k & 1; float st = ((k >> 1) % 4 - 1.5f) * 44 + 22 * (k & 2 ? 1 : -1); float t = (hrnd() - 0.5f) * 150; if (hz) addBox(cx + t, cz + st, 4.2f, 1.9f, 1.4f, CAR[(int)(hrnd() * 4)]); else addBox(cx + st, cz + t, 1.9f, 4.2f, 1.4f, CAR[(int)(hrnd() * 4)]); }
+}
+static void zAirport(float cx, float cz) {
+    const u32c CON = RGBA(128, 130, 128, 255), RUN = RGBA(58, 60, 64, 255), WH = RGBA(176, 178, 176, 255), RF = RGBA(96, 100, 104, 255), AIR = RGBA(150, 156, 160, 255), MK = RGBA(220, 220, 214, 255);
+    addBox(cx, cz + 52, 230, 26, 0.06f, RUN); for (int i = -5; i <= 5; i++) addBox(cx + i * 20, cz + 52, 8, 1.0f, 0.08f, MK);      /* pista de 230 m con marcas */
+    addBox(cx, cz + 22, 230, 8, 0.05f, CON);                                                                                          /* calle de rodaje */
+    hangar(cx - 70, cz - 20, 36, 26, 11, WH, RF); hangar(cx - 20, cz - 20, 36, 26, 11, WH, RF); hangar(cx + 30, cz - 20, 36, 26, 11, WH, RF);
+    bld(cx + 80, cz - 20, 40, 20, 8, CON, RF, 2 | 4);                                                                                 /* terminal */
+    addBox(cx + 62, cz + 6, 8, 8, 22, WH); addBoxY(cx + 62, cz + 6, 12, 12, 22, 25, RF);                                              /* torre de control */
+    for (int k = 0; k < 3; k++) { float ax = cx - 60 + k * 50, az = cz + 12; addBox(ax, az, 3, 12, 2.6f, AIR); addBox(ax, az + 1, 14, 2.5f, 1.0f, AIR); addBox(ax, az - 5.5f, 5, 1.0f, 3.6f, AIR); }      /* avionetas */
+    for (int k = 0; k < 8; k++) addBox(cx - 80 + k * 6.0f, cz - 40, 2.4f, 2.4f, 1.3f, RGBA(120 + k * 10, 90, 60, 255));              /* cajas de carga */
+}
+static void zPort(float cx, float cz) {
+    const u32c CON = RGBA(110, 112, 116, 255), CT[6] = { RGBA(170, 60, 50, 255), RGBA(50, 90, 150, 255), RGBA(60, 130, 80, 255), RGBA(210, 170, 50, 255), RGBA(120, 120, 126, 255), RGBA(150, 90, 40, 255) }, YEL = RGBA(220, 180, 40, 255);
+    for (int i = 0; i < 6; i++) for (int j = 0; j < 4; j++) { if (hrnd() < 0.12f) continue; float x = cx - 55 + i * 9.0f, z = cz - 30 + j * 4.2f; int st = 1 + (hrnd() < 0.5f); for (int s = 0; s < st; s++) { if (!landOK(x, z, 8)) break; addBoxY(x, z, 6.1f, 2.5f, s * 2.6f, (s + 1) * 2.6f, CT[(int)(hrnd() * 6)]); } }
+    bld(cx + 40, cz - 36, 38, 20, 9, CON, RGBA(90, 94, 98, 255), 1 | 2); bld(cx + 50, cz + 4, 18, 14, 5, CON, RGBA(90, 94, 98, 255), 4);
+    for (int c = 0; c < 2; c++) { float x = cx - 30 + c * 50, z = cz + 36; addBox(x - 6, z, 1.4f, 1.4f, 24, YEL); addBox(x + 6, z, 1.4f, 1.4f, 24, YEL); addBoxY(x, z, 16, 2.6f, 24, 26, YEL); addBoxY(x + 12, z, 14, 1.6f, 21, 22.4f, YEL); }      /* grua portuaria */
+    addBox(cx - 20, cz + 52, 70, 6, 0.4f, RGBA(120, 96, 66, 255));                                                                   /* muelle */
+}
+static void zBase(float cx, float cz) {
+    const u32c WL = RGBA(116, 110, 92, 255), BK = RGBA(96, 104, 84, 255), RF = RGBA(80, 86, 74, 255), HP = RGBA(70, 74, 78, 255), WD = RGBA(110, 80, 52, 255), WD2 = RGBA(84, 60, 40, 255);
+    float h = 52;
+    addBox(cx, cz - h, h * 2, 1.0f, 3.2f, WL); addBox(cx - h, cz, 1.0f, h * 2, 3.2f, WL); addBox(cx + h, cz - h / 2 - 8, 1.0f, h - 16, 3.2f, WL); addBox(cx + h, cz + h / 2 + 8, 1.0f, h - 16, 3.2f, WL);      /* muro con puerta al este */
+    addBox(cx - h / 2 - 8, cz + h, h - 16, 1.0f, 3.2f, WL); addBox(cx + h / 2 + 8, cz + h, h - 16, 1.0f, 3.2f, WL);                       /* puerta al sur */
+    for (int k = 0; k < 4; k++) bld(cx - 36 + k * 24.0f, cz - 30, 20, 9, 4, BK, RF, 2 | (k & 1 ? 4 : 8));
+    hangar(cx + 20, cz + 22, 30, 22, 9, WL, RF); bld(cx - 30, cz + 20, 18, 14, 4.5f, BK, RF, 1 | 8);
+    islTower(cx - 48, cz - 48, 1, WD, WD2); islTower(cx + 48, cz - 48, -1, WD, WD2); islTower(cx - 48, cz + 48, 1, WD, WD2); islTower(cx + 48, cz + 48, -1, WD, WD2);
+    addBox(cx - 5, cz + 4, 16, 16, 0.1f, HP); addBox(cx - 5, cz + 4, 2, 10, 0.14f, RGBA(230, 210, 60, 255));                          /* helipuerto */
+    bld(cx + 36, cz - 4, 14, 14, 3.4f, RGBA(86, 90, 86, 255), RGBA(70, 74, 70, 255), 4);                                              /* bunker */
+}
+static void zFactory(float cx, float cz) {
+    const u32c WL = RGBA(110, 104, 100, 255), RF = RGBA(78, 76, 76, 255), TK = RGBA(150, 154, 150, 255), CH = RGBA(130, 90, 78, 255), PIPE = RGBA(110, 60, 50, 255);
+    bld(cx - 40, cz - 20, 42, 26, 11, WL, RF, 1 | 2 | 8); bld(cx + 22, cz - 28, 36, 24, 10, WL, RF, 2 | 4); bld(cx - 20, cz + 30, 40, 22, 10, WL, RF, 1 | 8); bld(cx + 40, cz + 22, 22, 18, 6, WL, RF, 4);
+    for (int k = 0; k < 3; k++) addBox(cx + 0 + k * 12.0f, cz, 4, 4, 38, CH);                                                          /* chimeneas */
+    for (int k = 0; k < 4; k++) addBox(cx - 10 + (k & 1) * 14, cz + 54 - (k >> 1) * 12, 9, 9, 8, TK);                                  /* tanques */
+    addBoxY(cx, cz + 8, 70, 1.0f, 3.0f, 4.0f, PIPE);                                                                                  /* tuberia elevada */
+    for (int k = 0; k < 10; k++) addBox(cx - 60 + k * 3.2f, cz + 62, 2.2f, 2.2f, 1.4f, RGBA(120, 100, 60, 255));
+}
+static void zFarm(float cx, float cz) {
+    const u32c BR = RGBA(150, 60, 50, 255), WD = RGBA(120, 92, 60, 255), RF = RGBA(90, 70, 56, 255), SI = RGBA(176, 178, 174, 255), HAY = RGBA(200, 176, 80, 255);
+    bld(cx - 30, cz - 20, 26, 15, 8, BR, RF, 2 | 1); bld(cx + 24, cz - 24, 22, 14, 7, BR, RF, 2); bld(cx - 4, cz + 26, 14, 10, 5, WD, RF, 1 | 4);
+    addBox(cx + 40, cz + 10, 7, 7, 17, SI); addBoxY(cx + 40, cz + 10, 7.6f, 7.6f, 17, 18, RF);                                          /* silo */
+    for (int k = 0; k < 10; k++) { addBox(cx - 70 + k * 7.0f, cz + 55, 0.3f, 0.3f, 1.3f, WD); addBox(cx - 70 + k * 7.0f, cz - 55, 0.3f, 0.3f, 1.3f, WD); }
+    addBox(cx, cz + 55, 70, 0.2f, 1.2f, WD); addBox(cx, cz - 55, 70, 0.2f, 1.2f, WD);                                                  /* cercas */
+    for (int k = 0; k < 7; k++) addBox(cx - 50 + hrnd() * 100, cz + 38 + hrnd() * 12, 2.2f, 1.6f, 1.6f, HAY);                           /* pacas */
+    addBox(cx + 10, cz + 4, 2.4f, 3.6f, 1.8f, RGBA(60, 130, 60, 255)); addBox(cx + 10, cz + 1.8f, 1.6f, 1.6f, 2.8f, RGBA(60, 130, 60, 255));      /* tractor */
+}
+static void zVillage(float cx, float cz) {
+    const u32c WL[3] = { RGBA(196, 180, 150, 255), RGBA(170, 130, 100, 255), RGBA(150, 156, 150, 255) }, RF = RGBA(120, 70, 56, 255);
+    for (int k = 0; k < 12; k++) { float x = cx - 60 + (k % 6) * 24.0f + hrnd() * 4, z = cz + (k < 6 ? -22 : 22) + hrnd() * 4; bld(x, z, 8 + hrnd() * 4, 7 + hrnd() * 4, 4 + hrnd() * 1.5f, WL[k % 3], RF, k < 6 ? 2 : 1); }
+    bld(cx, cz - 60, 12, 18, 7, RGBA(200, 196, 188, 255), RF, 2); addBox(cx, cz - 72, 5, 5, 20, RGBA(200, 196, 188, 255));                  /* iglesia con campanario */
+}
+static void zPower(float cx, float cz) {
+    const u32c WL = RGBA(150, 154, 150, 255), RF = RGBA(100, 104, 100, 255), CT = RGBA(190, 192, 188, 255), PY = RGBA(120, 124, 128, 255);
+    bld(cx - 20, cz, 50, 28, 14, WL, RF, 2 | 8); bld(cx + 40, cz + 26, 24, 18, 8, WL, RF, 1);
+    for (int k = 0; k < 4; k++) addBox(cx - 50 + (k & 1) * 30, cz - 46 - (k >> 1) * 20, 14, 14, 30, CT);                                 /* torres de refrigeracion */
+    for (int k = 0; k < 4; k++) { float x = cx + 30 + k * 14.0f, z = cz - 30; addBox(x, z, 1.0f, 1.0f, 24, PY); addBoxY(x, z, 8, 0.5f, 22, 23, PY); }      /* pilones */
+    addBox(cx + 20, cz + 6, 22, 16, 0.3f, RGBA(90, 94, 90, 255));
+}
+static void zCamp(float cx, float cz) {
+    const u32c TN = RGBA(92, 100, 70, 255), CR = RGBA(110, 80, 52, 255);
+    for (int k = 0; k < 6; k++) addBox(cx - 24 + (k % 3) * 22.0f, cz - 12 + (k / 3) * 24.0f, 6, 4.4f, 2.4f, TN);
+    for (int k = 0; k < 6; k++) addBox(cx - 6 + hrnd() * 12, cz - 4 + hrnd() * 8, 1.4f, 1.4f, 1.2f + (k & 1) * 0.6f, CR);
+    islTower(cx + 4, cz - 36, 1, RGBA(110, 80, 52, 255), RGBA(84, 60, 40, 255));
+}
+static void zStation(float cx, float cz) {
+    const u32c WL = RGBA(200, 200, 196, 255), RF = RGBA(180, 50, 46, 255);
+    bld(cx - 12, cz - 6, 16, 10, 4, WL, RF, 2); addBoxY(cx + 10, cz + 8, 14, 8, 4.2f, 4.6f, RF); addBox(cx + 5, cz + 8, 0.6f, 0.6f, 4.2f, WL); addBox(cx + 15, cz + 8, 0.6f, 0.6f, 4.2f, WL);
+    addBox(cx + 10, cz + 8, 1.0f, 3.2f, 1.0f, RGBA(160, 160, 160, 255));
+}
 static void mapIsland(void) {
-    const u32c STONE = RGBA(98, 100, 94, 255), MOSS = RGBA(66, 88, 62, 255), DARK = RGBA(54, 48, 46, 255), WOOD = RGBA(110, 80, 52, 255), WOOD2 = RGBA(84, 60, 40, 255), TRUNK = RGBA(70, 50, 36, 255);
-    const u32c LEAF = RGBA(30, 70, 38, 255), LEAF2 = RGBA(42, 92, 48, 255), ROCK = RGBA(112, 110, 104, 255), TENT = RGBA(92, 100, 70, 255), MET = RGBA(122, 128, 130, 255), RED = RGBA(158, 48, 44, 255), WHITE = RGBA(218, 214, 204, 255), PLANE = RGBA(146, 152, 146, 255);
-    static const float KEEP[][3] = { {0,0,15}, {0,-33,8}, {29,6,11}, {20,-10,8}, {-22,14,8}, {-27,-22,10}, {-30,24,7}, {-12,34,7}, {14,32,7}, {0,40,6}, {26,-24,8} };
-    /* templo central en ruinas: recinto con cuatro entradas, altar con brasa roja, pilares y muros caidos */
-    room(0, 0, 18, 18, 5.0f, STONE, 1 | 2 | 4 | 8, 0);
-    B(0, 0, 3, 3, 1.1f, DARK); B(0, 0, 1, 1, 2.0f, RED);
-    for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) B(a * 5, b * 5, 1.2f, 1.2f, 5.0f, MOSS);
-    B(-14, -6, 0.8f, 6, 2.2f, STONE); B(13, 7, 0.8f, 7, 1.8f, STONE); B(8, -13, 6, 0.8f, 2.0f, STONE); B(-9, 14, 7, 0.8f, 1.6f, STONE);
-    /* faro al norte */
-    B(0, -33, 7, 7, 1.0f, STONE); B(0, -33, 4, 4, 14.0f, WHITE); addBoxY(0, -33, 4.2f, 4.2f, 6.0f, 8.0f, RED); addBoxY(0, -33, 6, 6, 14.0f, 15.0f, DARK); B(6, -30, 4, 3, 2.6f, MET);
-    /* campamento militar al este: tiendas, cajas y camion */
-    B(26, 0, 5, 4, 2.4f, TENT); B(34, 3, 5, 4, 2.4f, TENT); B(26, 10, 4, 5, 2.4f, TENT);
-    B(31, 11, 1.6f, 1.6f, 1.4f, WOOD); B(32.8f, 11, 1.6f, 1.6f, 1.4f, WOOD); B(31.8f, 11, 1.4f, 1.4f, 2.6f, WOOD2); B(30, -5, 7, 3, 2.4f, MET); B(33, -5, 2.4f, 3, 3.0f, MET);
-    islTower(22, -10, -1, WOOD, WOOD2); islTower(-22, 14, 1, WOOD, WOOD2);
-    /* avion estrellado al noroeste */
-    B(-26, -22, 12, 2.8f, 2.6f, PLANE); B(-27, -22, 3, 14, 1.0f, PLANE); B(-32.3f, -22, 1.4f, 0.5f, 4.0f, PLANE); B(-33, -21.5f, 3, 6, 0.7f, PLANE);
-    /* cabanas del pantano y muelle al sur */
-    room(-30, 24, 8, 6, 3.2f, WOOD, 1 | 8, 0); room(-12, 34, 7, 6, 3.0f, WOOD2, 1 | 2, 1); room(14, 32, 7, 6, 3.0f, WOOD, 1 | 4, 0);
-    B(0, 41, 2.4f, 12, 0.35f, WOOD); B(4.5f, 44, 3, 8, 1.0f, RED); B(-3, 44, 0.5f, 0.5f, 1.4f, WOOD2); B(3, 44, 0.5f, 0.5f, 1.4f, WOOD2);
-    /* cementerio al noreste */
-    for (int i = 0; i < 6; i++) B(21 + i * 3.0f, -26 + (i & 1) * 3.0f, 1.0f, 0.4f, 1.4f, STONE);
-    B(26, -22, 6, 0.6f, 1.6f, STONE);
-    /* rocas y selva (posiciones pseudoaleatorias fijas, fuera de las construcciones y dentro de la costa) */
-    unsigned int sd = 20261130u; int rocks = 0, trees = 0;
-    for (int n = 0; n < 900 && (rocks < 26 || trees < 120); n++) {
-        sd = sd * 1664525u + 1013904223u; float fa = (sd >> 8) / 16777216.0f;
-        sd = sd * 1664525u + 1013904223u; float fr = (sd >> 8) / 16777216.0f;
-        sd = sd * 1664525u + 1013904223u; float fs = (sd >> 8) / 16777216.0f;
-        float a = fa * 6.2832f, r = 5.0f + fr * 43.0f, x = cosf(a) * r, z = sinf(a) * r;
-        if (r > coastR(x, z) - 5.0f) continue;
-        int bad = 0; for (int k = 0; k < 11; k++) { float dx = x - KEEP[k][0], dz = z - KEEP[k][1]; if (dx * dx + dz * dz < KEEP[k][2] * KEEP[k][2]) bad = 1; }
-        if (bad) continue;
-        if (n & 1) { if (rocks >= 26) continue; rocks++; B(x, z, 2.0f + fs * 2.2f, 2.0f + fr * 1.6f, 1.0f + fs * 1.6f, ROCK); }
-        else { if (trees >= 120) continue; trees++; B(x, z, 0.8f, 0.8f, 3.6f, TRUNK); addBoxY(x, z, 3.4f + fs * 1.2f, 3.4f + fs * 1.2f, 3.6f, 6.2f, (n & 2) ? LEAF : LEAF2); }
+    hsd = 20261130u;
+    zCity(POI[0][0], POI[0][1]); zAirport(POI[1][0], POI[1][1]); zPort(POI[2][0], POI[2][1]); zBase(POI[3][0], POI[3][1]); zFactory(POI[4][0], POI[4][1]);
+    zFarm(POI[5][0], POI[5][1]); zVillage(POI[6][0], POI[6][1]); zPower(POI[7][0], POI[7][1]); zCamp(POI[8][0], POI[8][1]); zStation(POI[9][0], POI[9][1]);
+    const u32c TRUNK = RGBA(70, 50, 36, 255), LEAF = RGBA(34, 74, 40, 255), LEAF2 = RGBA(46, 94, 50, 255), ROCK = RGBA(112, 110, 104, 255);
+    int rocks = 0, trees = 0;
+    for (int n = 0; n < 9000 && (rocks < 80 || trees < 520); n++) {      /* bosques en manchas y rocas sueltas en los campos; nada dentro de las zonas ni sobre las carreteras */
+        float x = (hrnd() * 2 - 1) * 500, z = (hrnd() * 2 - 1) * 500, fs = hrnd();
+        if (!landOK(x, z, 28) || poiAt(x, z, 14) >= 0 || roadDist(x, z) < 9) continue;
+        if (forestK(x, z) > 0.15f) { if (trees >= 520) continue; trees++; addBox(x, z, 0.8f, 0.8f, 3.6f, TRUNK); addBoxY(x, z, 3.4f + fs * 1.4f, 3.4f + fs * 1.4f, 3.6f, 6.4f, fs > 0.5f ? LEAF : LEAF2); }
+        else if (fs < 0.05f) { if (rocks >= 80) continue; rocks++; addBox(x, z, 2.0f + fs * 40, 2.0f + fs * 30, 1.0f + fs * 24, ROCK); }
     }
 }
 
@@ -15566,10 +15654,11 @@ static const MapDef MAPS[NMAPS] = {
 
 /* ===== fin maps.h ===== */
 
-static void gridBuild(void); static int gridOk;
+static void gridBuild(void); static int gridOk; static int gridN = 18; static float gridC = 4.0f;
 static void buildWorld(void) {
     nbox = 0; mapF = 0; nNavLk = 0; gridOk = 0;
-    arenaHalf = (curMap == MAP_ISLAND) ? 60.0f : 30.0f; ngv = (int)(arenaHalf * 2);      /* la isla es de 120 x 120 m */
+    arenaHalf = (curMap == MAP_ISLAND) ? 520.0f : 30.0f; navC = (curMap == MAP_ISLAND) ? 6.0f : 1.0f; ngv = (int)(arenaHalf * 2 / navC);      /* la isla es de 1040 x 1040 m; su rejilla de navegacion es de 6 m */
+    gridN = (curMap == MAP_ISLAND) ? 72 : 18; gridC = (arenaHalf * 2 + 12.0f) / gridN;
     MAP_BUILD[curMap]();
     gridBuild();
     navBuildPending = 1;
@@ -15578,20 +15667,20 @@ static void buildWorld(void) {
 #define STEP 0.55f
 /* Rejilla espacial de cajas (celdas de 4 m): groundAt/blockedAt solo revisan las cajas de su celda en vez de todas (la IA de los bots las llama cientos de veces por cuadro).
  * Cada caja se anota en todas las celdas que toca ensanchada 1,6 m, asi que sirve para radios de cuerpo de hasta 1,6 m. */
-#define GRID_C 4.0f
-#define GRID_N 36
-static short gridS[GRID_N * GRID_N + 1], gridI[16000];
-static int gridCell(float v) { int i = (int)floorf((v + arenaHalf + 6.0f) / GRID_C); return i < 0 ? 0 : (i >= GRID_N ? GRID_N - 1 : i); }
+#define GRIDMAX 72
+#define GRID_N gridN
+static int gridS[GRIDMAX * GRIDMAX + 1]; static short gridI[40000];
+static int gridCell(float v) { int i = (int)floorf((v + arenaHalf + 6.0f) / gridC); return i < 0 ? 0 : (i >= GRID_N ? GRID_N - 1 : i); }
 static void gridBuild(void) {
-    static short cnt[GRID_N * GRID_N]; int tot = 0; gridOk = 0;
+    static short cnt[GRIDMAX * GRIDMAX]; int tot = 0; gridOk = 0;
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) memset(cnt, 0, sizeof cnt);
-        else { gridS[0] = 0; for (int c = 0; c < GRID_N * GRID_N; c++) { gridS[c + 1] = (short)(gridS[c] + cnt[c]); cnt[c] = 0; } }
+        else { gridS[0] = 0; for (int c = 0; c < GRID_N * GRID_N; c++) { gridS[c + 1] = gridS[c] + cnt[c]; cnt[c] = 0; } }
         for (int k = 0; k < nbox; k++) {
             const Box *b = &boxes[k]; int i0 = gridCell(b->x0 - 1.6f), i1 = gridCell(b->x1 + 1.6f), j0 = gridCell(b->z0 - 1.6f), j1 = gridCell(b->z1 + 1.6f);
             for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) { int c = j * GRID_N + i; if (pass == 1) gridI[gridS[c] + cnt[c]] = (short)k; cnt[c]++; tot++; }
         }
-        if (pass == 0 && tot > 16000) return;      /* no cabe: se usa el recorrido completo */
+        if (pass == 0 && tot > 40000) return;      /* no cabe: se usa el recorrido completo */
         tot = 0;
     }
     gridOk = 1;
@@ -15606,7 +15695,7 @@ static float groundAt(float x, float z, float feet, float r) {
     return g;
 }
 static int blockedAt(float x, float z, float feet, float r) {
-    if (curMap == MAP_ISLAND && x * x + z * z > 1600.0f) { float cr = coastR(x, z) - 0.8f - r; if (x * x + z * z > cr * cr) return 1; }      /* el mar: no se puede pasar de la costa */
+    if (curMap == MAP_ISLAND && x * x + z * z > 129600.0f) { float cr = coastR(x, z) - 0.8f - r; if (x * x + z * z > cr * cr) return 1; }      /* el mar: no se puede pasar de la costa */
     int c0 = gridCell(z) * GRID_N + gridCell(x), n = gridOk ? gridS[c0 + 1] - gridS[c0] : nbox;
     for (int q = 0; q < n; q++) {
         Box *b = &boxes[gridOk ? gridI[gridS[c0] + q] : q];
@@ -15642,6 +15731,7 @@ static float raySphere(const float *o, const float *d, const float *c, float r) 
 static float wallDist(const float *o, const float *d, float max) {
     float best = max;
     for (int i = 0; i < nbox; i++) {
+        { float ddx = (boxes[i].x0 + boxes[i].x1) * .5f - o[0], ddz = (boxes[i].z0 + boxes[i].z1) * .5f - o[2], rr = best + (boxes[i].x1 - boxes[i].x0 + boxes[i].z1 - boxes[i].z0) * .5f; if (ddx * ddx + ddz * ddz > rr * rr) continue; }      /* caja demasiado lejos para tocar el rayo */
         float mn[3] = { boxes[i].x0, boxes[i].bot, boxes[i].z0 }, mx[3] = { boxes[i].x1, boxes[i].top, boxes[i].z1 };
         float t = rayBox(o, d, mn, mx);
         if (t < best) best = t;
@@ -15667,19 +15757,21 @@ static int hasLOS(const float *a, const float *b) {
 #define NG ngv
 #define NN (NG * NG)
 #define NLV 2
-#define NNMAX (120 * 120)
+#define NNMAX 30000
 static unsigned char navB[NNMAX * NLV];
 static short navComp[NNMAX * NLV], navMain = 0;
 static short navPar[NNMAX * NLV], navQ[NNMAX * NLV];
-static int navCellOf(float x, float z) { int i = (int)(x + HALF), j = (int)(z + HALF); i = i < 0 ? 0 : (i >= NG ? NG - 1 : i); j = j < 0 ? 0 : (j >= NG ? NG - 1 : j); return j * NG + i; }
-static void navCenter(int c, float *x, float *z) { c %= NN; *x = (c % NG) - HALF + 0.5f; *z = (c / NG) - HALF + 0.5f; }
+static int navCellOf(float x, float z) { int i = (int)((x + HALF) / navC), j = (int)((z + HALF) / navC); i = i < 0 ? 0 : (i >= NG ? NG - 1 : i); j = j < 0 ? 0 : (j >= NG ? NG - 1 : j); return j * NG + i; }
+static void navCenter(int c, float *x, float *z) { c %= NN; *x = (c % NG) * navC - HALF + navC * 0.5f; *z = (c / NG) * navC - HALF + navC * 0.5f; }
 static int navLinkOf(int u) { for (int k = 0; k < nNavLk; k++) { int a = navCellOf(navLk[k][0], navLk[k][1]), b = NN + navCellOf(navLk[k][2], navLk[k][3]); if (u == a) return b; if (u == b) return a; } return -1; }
 static void navBuild(void) {
     int nl = mapF > 0 ? 2 : 1;
     for (int c = 0; c < NN * NLV; c++) { navB[c] = 1; navComp[c] = 0; }
     for (int l = 0; l < nl; l++) for (int c = 0; c < NN; c++) {
         float x, z, f = l ? mapF : 0; navCenter(c, &x, &z);
-        navB[l * NN + c] = blockedAt(x, z, f, 0.5f) || x < -HALF + 0.6f || x > HALF - 0.6f || z < -HALF + 0.6f || z > HALF - 0.6f || (l && groundAt(x, z, f, 0.25f) < f - 0.05f);   /* arriba tambien es pared el vacio sin piso */
+        int bl = blockedAt(x, z, f, 0.5f);
+        if (!bl && navC > 1.5f) { float o = navC * 0.35f; bl = blockedAt(x - o, z - o, f, 0.5f) || blockedAt(x + o, z - o, f, 0.5f) || blockedAt(x - o, z + o, f, 0.5f) || blockedAt(x + o, z + o, f, 0.5f); }      /* celdas grandes: tambien se bloquean si una pared pasa por una esquina */
+        navB[l * NN + c] = bl || x < -HALF + 0.6f || x > HALF - 0.6f || z < -HALF + 0.6f || z > HALF - 0.6f || (l && groundAt(x, z, f, 0.25f) < f - 0.05f);   /* arriba tambien es pared el vacio sin piso */
     }
     int nc = 0, best = 0, bestN = 0;
     for (int c = 0; c < NN * nl; c++) {
@@ -15825,6 +15917,7 @@ static void occBuild(void) {
     ocCulledShow = ocCulled; ocCulled = 0; ocOn = 1; frCulledShow = frCulled; frCulled = 0;
     for (int k = 0; k < nbox; k++) {
         const Box *b = &boxes[k]; if (b->top < 0.6f || b->bot > 0.3f) continue;      /* las losas flotantes no ocultan lo de abajo */
+        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ; if (dx * dx + dz * dz > 250.0f * 250.0f || camY > 8) continue; }
         if (camZ < b->z0) ocFace(b->x0, b->z0, b->x1, b->z0, b->top); else if (camZ > b->z1) ocFace(b->x0, b->z1, b->x1, b->z1, b->top);
         if (camX < b->x0) ocFace(b->x0, b->z0, b->x0, b->z1, b->top); else if (camX > b->x1) ocFace(b->x1, b->z0, b->x1, b->z1, b->top);
     }
@@ -15854,6 +15947,7 @@ static int ocHidden(float x0, float y0, float z0, float x1, float y1, float z1) 
 static unsigned char botOcc[MAXBOT];      /* 1 si drawBots descarto al soldado por oclusion este cuadro (su sombra tambien se omite) */
 static int fxScreenOut(float sx, float sy, float rad) { return FX_CULL && (sx + rad < 0 || sx - rad > SW || sy + rad < 0 || sy - rad > SH); }
 static int fxHidden(float x, float y, float z, float r) { return FX_CULL && ocHidden(x - r, y - r, z - r, x + r, y + r, z + r); }
+static int polyAlpha = 255;      /* opacidad de lo que emite emitPoly (255 = solido; la zona de Battle Royale va casi transparente) */
 static void emitPoly(V *in, int n, int overlay) {
     V out[12]; int m = 0, allNear = 1;
     for (int i = 0; i < n; i++) if (in[i].z < NEAR) { allNear = 0; break; }
@@ -15911,14 +16005,15 @@ static void emitPoly(V *in, int n, int overlay) {
     int sz[24]; u32c sc[24];
     for (int i = 0; i < na; i++) {
         sz[i] = (int)clampf(a[i].z, 0, 16777000.0f);
-        sc[i] = RGBA((int)clampf(a[i].r, 0, 255), (int)clampf(a[i].g, 0, 255), (int)clampf(a[i].b, 0, 255), 255);
+        sc[i] = RGBA((int)clampf(a[i].r, 0, 255), (int)clampf(a[i].g, 0, 255), (int)clampf(a[i].b, 0, 255), polyAlpha);
     }
     float fxs[24], fys[24]; for (int i = 0; i < na; i++) { fxs[i] = a[i].x; fys[i] = a[i].y; }
     gfx_fan(na, fxs, fys, sz, sc);      /* un solo paquete GIF por poligono (antes: un triangulo por paquete) */
 }
 
+static float fogN = 28.0f, fogR = 60.0f;      /* inicio y largo de la niebla (la isla la aleja segun la altura) */
 static void fogColor(u32c base, float shade, float dist, float *r, float *g, float *b) {
-    float f = clampf((dist - 28.0f) / 60.0f, 0, 1);
+    float f = clampf((dist - fogN) / fogR, 0, 1);
     *r = lerpf(CR(base) * shade, CR(SKY), f); *g = lerpf(CG(base) * shade, CG(SKY), f); *b = lerpf(CB(base) * shade, CB(SKY), f);
 }
 
@@ -15980,7 +16075,42 @@ static void vbox(float cx, float cy, float cz, float hw, float hh, float hd, u32
     }
 }
 
+static u32c islandCol(float cx, float cz, int par) {      /* color del suelo de la isla: mar, arena, zonas, carreteras, bosque y campos */
+    static const u32c PC[NPOI][2] = { { RGBA(86, 88, 92, 255), RGBA(80, 82, 86, 255) }, { RGBA(128, 130, 128, 255), RGBA(120, 122, 120, 255) }, { RGBA(110, 112, 116, 255), RGBA(102, 104, 108, 255) }, { RGBA(116, 110, 92, 255), RGBA(108, 102, 86, 255) }, { RGBA(96, 92, 88, 255), RGBA(88, 84, 80, 255) },
+        { RGBA(146, 128, 70, 255), RGBA(110, 140, 64, 255) }, { RGBA(112, 128, 84, 255), RGBA(104, 120, 78, 255) }, { RGBA(100, 104, 100, 255), RGBA(92, 96, 92, 255) }, { RGBA(112, 104, 78, 255), RGBA(104, 96, 72, 255) }, { RGBA(90, 90, 94, 255), RGBA(84, 84, 88, 255) } };
+    float rr = sqrtf(cx * cx + cz * cz), cr = coastR(cx, cz);
+    if (rr > cr + 2.0f) return par ? RGBA(34, 64, 86, 255) : RGBA(40, 74, 98, 255);
+    if (rr > cr - 10.0f) return par ? RGBA(176, 160, 118, 255) : RGBA(166, 150, 110, 255);
+    int p = poiAt(cx, cz, 0); if (p >= 0) return PC[p][par];
+    if (roadDist(cx, cz) < 4.5f) return par ? RGBA(74, 76, 80, 255) : RGBA(70, 72, 76, 255);
+    float f = forestK(cx, cz);
+    if (f > 0.15f) return par ? RGBA(38, 64, 40, 255) : RGBA(34, 58, 36, 255);
+    return par ? RGBA(70, 96, 52, 255) : (f < -0.5f ? RGBA(120, 120, 66, 255) : RGBA(64, 90, 50, 255));
+}
+static void drawFloorIsland(void) {      /* baldosas de 10 m cerca del suelo, 20 m a poca altura y 50 m desde el avion; solo las que estan a la vista */
+    float h = camY; int ft = h > 60 ? 50 : (h > 8 ? 20 : 10), nt = (int)(HALF * 2 / ft); float Rv = fminf(fogN + fogR, 1500.0f) + ft;      /* hasta donde la niebla ya lo cubre */
+    int i0 = (int)floorf((camX - Rv + HALF) / ft), i1 = (int)floorf((camX + Rv + HALF) / ft), j0 = (int)floorf((camZ - Rv + HALF) / ft), j1 = (int)floorf((camZ + Rv + HALF) / ft);
+    if (i0 < 0) i0 = 0; if (j0 < 0) j0 = 0; if (i1 >= nt) i1 = nt - 1; if (j1 >= nt) j1 = nt - 1;
+    for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
+        float x0 = -HALF + i * ft, z0 = -HALF + j * ft, cx = x0 + ft * 0.5f, cz = z0 + ft * 0.5f, mx = cx - camX, mz = cz - camZ, dist = sqrtf(mx * mx + mz * mz);
+        if (dist > Rv || !sphereVis(cx, 0, cz, ft * 0.75f)) continue;
+        if (h < 8 && ocHidden(x0, 0, z0, x0 + ft, 0, z0 + ft)) continue;
+        u32c col = islandCol(cx, cz, (i + j) & 1); V v[4]; float px[4] = { x0, x0 + ft, x0 + ft, x0 }, pz[4] = { z0, z0, z0 + ft, z0 + ft };
+        for (int k = 0; k < 4; k++) { toView(px[k], 0, pz[k], &v[k].x, &v[k].y, &v[k].z); fogColor(col, 1.0f, dist, &v[k].r, &v[k].g, &v[k].b); }
+        emitPoly(v, 4, 0);
+    }
+    {   /* el borde del mapa es mar: cuatro losas enormes alrededor del cuadrado de la isla */
+        const float E = HALF, F = HALF + 4000.0f;
+        const float qx[4][4] = { { -F, F, F, -F }, { -F, F, F, -F }, { -F, -E, -E, -F }, { E, F, F, E } }, qz[4][4] = { { -F, -F, -E, -E }, { E, E, F, F }, { -E, -E, E, E }, { -E, -E, E, E } };
+        for (int q = 0; q < 4; q++) {
+            V v[4]; float mx = (qx[q][0] + qx[q][2]) * 0.5f - camX, mz = (qz[q][0] + qz[q][2]) * 0.5f - camZ, dist = sqrtf(mx * mx + mz * mz);
+            for (int k = 0; k < 4; k++) { toView(qx[q][k], 0, qz[q][k], &v[k].x, &v[k].y, &v[k].z); fogColor(RGBA(34, 64, 86, 255), 1.0f, fminf(dist, (float)fogN + fogR), &v[k].r, &v[k].g, &v[k].b); }
+            emitPoly(v, 4, 0);
+        }
+    }
+}
 static void drawFloor(void) {
+    if (curMap == MAP_ISLAND) { drawFloorIsland(); return; }
     int nt = (int)(HALF * 0.4f);
     for (int i = 0; i < nt; i++) for (int j = 0; j < nt; j++) {
         float x0 = -HALF + i * 5, z0 = -HALF + j * 5;
@@ -16012,16 +16142,16 @@ static void drawFloor(void) {
     }
 }
 
-static void drawZone(void) {      /* muro rojo de la zona de Battle Royale: 48 paneles de 14 m de alto */
+static void drawZone(void) {      /* muro rojo de la zona de Battle Royale: 96 paneles de 60 m de alto */
     if (!brOn) return;
-    const int NS = 48; const float h = 14.0f;
+    const int NS = 96; const float h = 60.0f;
     for (int i = 0; i < NS; i++) {
         float a0 = i * 6.2832f / NS, a1 = (i + 1) * 6.2832f / NS, x0 = brCx + cosf(a0) * brR, z0 = brCz + sinf(a0) * brR, x1 = brCx + cosf(a1) * brR, z1 = brCz + sinf(a1) * brR;
         float mx = (x0 + x1) * .5f, mz = (z0 + z1) * .5f, dx = mx - camX, dz = mz - camZ, dist = sqrtf(dx * dx + dz * dz);
         if (!sphereVis(mx, h * .5f, mz, h * .5f + brR * 3.2f / NS + 1.0f)) continue;
         float px[4] = { x0, x1, x1, x0 }, py[4] = { 0, 0, h, h }, pz[4] = { z0, z1, z1, z0 }; V v[4]; u32c col = (i & 1) ? RGBA(214, 46, 52, 255) : RGBA(150, 30, 40, 255);
         for (int k = 0; k < 4; k++) { toView(px[k], py[k], pz[k], &v[k].x, &v[k].y, &v[k].z); fogColor(col, k < 2 ? 0.6f : 1.0f, dist * 0.6f, &v[k].r, &v[k].g, &v[k].b); }
-        emitPoly(v, 4, 0);
+        polyAlpha = 46; emitPoly(v, 4, 0); polyAlpha = 255;      /* casi invisible */
     }
 }
 
@@ -16070,7 +16200,7 @@ static const Weapon W[5] = {
 enum { M_MENU, M_SETTINGS, M_PLAYING, M_ROUNDEND, M_PAUSE, M_END, M_OPTIONS, M_MP_MENU, M_MP_LOBBY, M_KEYS, M_CODE, M_LAB, M_INTRO };
 typedef struct { float x, y, z, vx, vy, vz, yaw, pitch, hp; int alive, ground; float noise, bob, cr; int crWant; int prone; } Player;      /* cr: 0 de pie, 1 agachado, PRONE_CR acostado; prone: esta acostado */
 static Rig pRig; static int pFired;      /* animacion del jugador (tercera persona) */
-typedef struct { float x, z, yaw, hp; int alive, state, burst; float react, fireCD, pause, strafe, strafeT, wx, wz, lkx, lkz, lost, timer, dead, step, walk, mv; int remote, wep, shots; float tx, ty, tz, tyaw, py, pitch; Rig rg; float cr, aimW, hitT, coverX, coverZ, coverT, peekT, px, pz, rlT; int crWant, cov, fireEv, rl, prone, proneP; short path[48]; int pn, pi; float pgx, pgz, repT, stuck; int dummy, unused; float armor, plateT; int plates, plating; float hearT; int lkl, wl, pgl; float dirT, skipT; int dirOk; float aiT, cmx, cmz, cspd, cface; int aiInit, lod, team, tgt; float shotT, tgT, brT; int fac; } Bot;      /* team: 0 enemigo, 1 aliado; tgt: objetivo (-1 jugador, >=0 bot, -2 ninguno); shotT: tiempo desde su ultimo disparo; tgT: tiempo hasta reelegir objetivo */      /* AI LOD: aiT = tiempo desde la ultima decision; cmx/cmz/cspd/cface = ultima direccion, velocidad y orientacion decididas */   /* lkl/wl/pgl: piso (0/1) de la ultima posicion conocida, del destino de patrulla y del camino; dummy: soldado quieto del modo secreto; unused: ranura libre */
+typedef struct { float x, z, yaw, hp; int alive, state, burst; float react, fireCD, pause, strafe, strafeT, wx, wz, lkx, lkz, lost, timer, dead, step, walk, mv; int remote, wep, shots; float tx, ty, tz, tyaw, py, pitch; Rig rg; float cr, aimW, hitT, coverX, coverZ, coverT, peekT, px, pz, rlT; int crWant, cov, fireEv, rl, prone, proneP; short path[48]; int pn, pi; float pgx, pgz, repT, stuck; int dummy, unused; float armor, plateT; int plates, plating; float hearT; int lkl, wl, pgl; float dirT, skipT; int dirOk; float aiT, cmx, cmz, cspd, cface; int aiInit, lod, team, tgt; float shotT, tgT, brT, jt, gx, gz; int fac, air; } Bot;      /* team: 0 enemigo, 1 aliado; tgt: objetivo (-1 jugador, >=0 bot, -2 ninguno); shotT: tiempo desde su ultimo disparo; tgT: tiempo hasta reelegir objetivo */      /* AI LOD: aiT = tiempo desde la ultima decision; cmx/cmz/cspd/cface = ultima direccion, velocidad y orientacion decididas */   /* lkl/wl/pgl: piso (0/1) de la ultima posicion conocida, del destino de patrulla y del camino; dummy: soldado quieto del modo secreto; unused: ranura libre */
 
 #define PRONE_CR 2.17f      /* valor de "cr" acostado: la camara queda a ~0,5 m y la caja de impacto a ~0,45 m (las formulas de altura ya usan cr) */
 static Player P;
@@ -16274,39 +16404,44 @@ static void startRound(void) {
     char b[40]; snprintf(b, 40, "RONDA %d", roundNo);
     { char c[48]; snprintf(c, 48, "%d CONTRA %d: ELIMINA AL EQUIPO ENEMIGO", allyTotal() + 1, enemyTotal()); setBanner(b, c, 2.2f); }
 }
-static void brPlacePlayer(void) {      /* aparece en la orilla de la isla, mirando al centro */
-    float a = rndf(0, 6.2832f);
-    for (int k = 0; k < 40; k++) { float r = coastR(cosf(a), sinf(a)) - 5.0f - k * 0.8f, x = cosf(a) * r, z = sinf(a) * r; if (!blockedAt(x, z, 0, 0.6f)) { P.x = x; P.z = z; break; } a += 0.3f; }
-    P.yaw = atan2f(P.x, P.z);
+static void brJump(void) {      /* saltas del avion: caida libre mirando hacia delante */
+    brAir = 2; P.x = brPx; P.z = brPz; P.y = BR_ALT - 3; P.vx = brHx * 14; P.vz = brHz * 14; P.vy = 0; P.yaw = brPA + 3.14159f; P.pitch = -0.55f; P.ground = 0;
+    snd_play(SND_TICK, 0.8f);
 }
-static void brSpawnBots(void) {      /* 16 soldados repartidos por la isla, lejos de ti y entre si, cada uno por su cuenta */
+static void brFlightInit(void) {      /* el avion cruza la isla por una linea al azar, a 600 m de altura */
+    float a = rndf(0, 6.2832f), ox = rndf(-120, 120), oz = rndf(-120, 120);
+    brPA = a; brHx = sinf(a); brHz = cosf(a); brSx = ox - brHx * BR_SPEED * BR_FLYT * 0.5f; brSz = oz - brHz * BR_SPEED * BR_FLYT * 0.5f;
+    brFlyT = 0; brFly = 1; brPx = brSx; brPz = brSz; brAir = 1;
+    P.x = brPx; P.z = brPz; P.y = BR_ALT - 3; P.vx = P.vz = P.vy = 0; P.yaw = a + 3.14159f; P.pitch = -0.28f; P.ground = 0;
+}
+static void brPickTarget(Bot *b) {      /* zona donde quiere aterrizar: una de las cercanas a donde salta */
+    int c[NPOI], n = 0, p = 0; float bd = 1e18f;
+    for (int i = 0; i < NPOI; i++) { float dx = POI[i][0] - b->x, dz = POI[i][1] - b->z, d2 = dx * dx + dz * dz; if (d2 < 380.0f * 380.0f) c[n++] = i; if (d2 < bd) { bd = d2; p = i; } }
+    if (n) p = c[rand() % n];
+    float a = rndf(0, 6.2832f), r = rndf(0, POI[p][2] * 0.6f); b->gx = POI[p][0] + cosf(a) * r; b->gz = POI[p][1] + sinf(a) * r;
+}
+static void brSpawnBots(void) {      /* 16 soldados dentro del avion; saltan en momentos distintos */
     nbots = BR_BOTS;
     for (int i = 0; i < nbots; i++) {
-        Bot *b = &bots[i]; memset(b, 0, sizeof(*b)); float x = 0, z = 0; int ok = 0;
-        for (int t = 0; t < 80 && !ok; t++) {
-            float a = rndf(0, 6.2832f), r = rndf(6, 44); x = cosf(a) * r; z = sinf(a) * r;
-            ok = !blockedAt(x, z, 0, 0.6f) && navOk(x, z) && (x - P.x) * (x - P.x) + (z - P.z) * (z - P.z) > 14.0f * 14.0f;
-            for (int j = 0; j < i && ok; j++) if ((bots[j].x - x) * (bots[j].x - x) + (bots[j].z - z) * (bots[j].z - z) < 10.0f * 10.0f) ok = 0;
-        }
-        if (!ok) navCenter(navSnap(x, z), &x, &z);
-        b->x = x; b->z = z; b->py = 0; b->team = 0; b->fac = i + 2;
-        b->hp = DIFF_HP[S.diff]; b->alive = 1; b->state = BS_PATROL; b->yaw = rndf(0, 6.28f);
+        Bot *b = &bots[i]; memset(b, 0, sizeof(*b));
+        b->x = brPx; b->z = brPz; b->py = BR_ALT - 3; b->team = 0; b->fac = i + 2; b->air = 1; b->jt = rndf(6, 34);
+        b->hp = DIFF_HP[S.diff]; b->alive = 1; b->state = BS_PATROL; b->yaw = brPA;
 #ifdef PS2_ONLINE
         b->armor = PLATE_HP * PLATE_N; b->plates = PLATE_STOCK;
 #endif
         b->strafe = (rand() & 1) ? 1 : -1; b->strafeT = 1; b->fireCD = 0.5f; b->wep = botPickWep(i);
-        botWander(b); b->pn = 0;
     }
 }
 static void startBR(void) {
-    brOn = 1; curMap = MAP_ISLAND; buildWorld(); sandbox = 0;
+    brOn = 1; if (!brBuilt) { curMap = MAP_ISLAND; buildWorld(); } brBuilt = 0; sandbox = 0;
     scoreMe = scoreBots = 0; roundNo = 1; kills = heads = deaths = 0; damageTaken = 0;
     memset(feed, 0, sizeof(feed)); memset(feedT, 0, sizeof(feedT));
-    memset(&P, 0, sizeof(P)); memset(&pRig, 0, sizeof(pRig)); brPlacePlayer(); P.hp = 100; P.alive = 1; P.ground = 1;
-    brCx = brCz = 0; brR = 56.0f; brPh = 0; brPhT = 0; brShrink = 0; brDmgT = 0;
+    memset(&P, 0, sizeof(P)); memset(&pRig, 0, sizeof(pRig)); P.hp = 100; P.alive = 1;
+    brFlightInit();
+    brCx = brCz = 0; brR = 480.0f; brPh = 0; brPhT = 0; brShrink = 0; brDmgT = 0;
     brSpawnBots(); brTot = nbots + 1; brPlace = 1;
-    resetAmmo(); freeze = 2.4f; afterT = 0; mode = M_PLAYING; hurtT = 0;
-    setBanner("BATTLE ROYALE", "ULTIMO EN PIE GANA   LA ZONA SE CIERRA", 3.0f);
+    resetAmmo(); freeze = 0.3f; afterT = 0; mode = M_PLAYING; hurtT = 0;
+    setBanner("ESTAS EN EL AVION", "PULSA X PARA SALTAR", 3.5f);
 }
 static void startMatch(void) {
     brOn = 0;
@@ -16404,9 +16539,29 @@ static void hurtPlayer(float d) {
     if (P.hp <= 0) { P.hp = 0; P.alive = 0; pRig.deadKind = rand() % 3; snd_play(SND_PDEATH, 1.0f); deaths++; pushFeed("TE ELIMINARON"); if (!netMode) { if (mode == M_PLAYING && allyAlive() > 0 && enemyAlive() > 0) setBanner("ELIMINADO", "OBSERVANDO A TU EQUIPO", 2.5f); checkRoundEnd(); } }
 }
 
+static void brAirBots(float dt) {      /* los soldados saltan del avion, caen, abren el paracaidas y aterrizan en su zona */
+    for (int i = 0; i < nbots; i++) {
+        Bot *b = &bots[i]; if (!b->alive || !b->air) continue;
+        if (b->air == 1) {
+            b->x = brPx; b->z = brPz; b->py = BR_ALT - 3; b->jt -= dt;
+            if (b->jt <= 0 || !brFly) { b->air = 2; brPickTarget(b); }
+            continue;
+        }
+        float dx = b->gx - b->x, dz = b->gz - b->z, d = sqrtf(dx * dx + dz * dz) + 0.001f, vh;
+        if (b->air == 2) { b->py -= 62.0f * dt; vh = 28.0f; if (b->py < 150.0f) b->air = 3; }
+        else { b->py -= 11.0f * dt; vh = fminf(16.0f, d / fmaxf(0.5f, b->py / 11.0f)); }
+        float st = fminf(vh * dt, d); b->x += dx / d * st; b->z += dz / d * st; b->yaw = atan2f(-dx, -dz); b->rg.air = 1.0f;
+        if (b->py <= 0.2f) {      /* aterriza: pasa a la IA normal */
+            b->air = 0; b->py = 0; b->rg.air = 0; navCenter(navSnap(b->x, b->z), &b->x, &b->z); b->state = BS_PATROL; botWander(b); b->pn = 0;
+        }
+    }
+}
 static void brUpdate(float dt) {      /* zona: espera, cierre, dano fuera de ella y empuje de los soldados hacia dentro */
-    if (!brOn || mode != M_PLAYING || freeze > 0) return;
-    brPhT += dt;
+    if (!brOn || mode != M_PLAYING) return;
+    if (brFly) { brFlyT += dt; brPx = brSx + brHx * BR_SPEED * brFlyT; brPz = brSz + brHz * BR_SPEED * brFlyT; if (brFlyT >= BR_FLYT) { brFly = 0; if (brAir == 1) brJump(); } }
+    brAirBots(dt);
+    if (freeze > 0) return;
+    if (!brAir) brPhT += dt;      /* la zona empieza a contar cuando tu pisas tierra */
     if (brPh < 6) {
         if (!brShrink) {
             if (brPhT >= BR_HOLD[brPh]) {
@@ -16422,7 +16577,7 @@ static void brUpdate(float dt) {      /* zona: espera, cierre, dano fuera de ell
         }
     }
     for (int i = 0; i < nbots; i++) {      /* los soldados fuera de la zona buscan un punto dentro */
-        Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy) continue;
+        Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy || b->air) continue;
         b->brT -= dt; float dx = b->x - brCx, dz = b->z - brCz;
         if (b->brT <= 0 && dx * dx + dz * dz > (brR - 1.5f) * (brR - 1.5f) && (b->state == BS_PATROL || b->state == BS_SEARCH)) {
             float a = rndf(0, 6.2832f), r = rndf(0, brR * 0.5f); b->brT = 1.5f;
@@ -16432,9 +16587,9 @@ static void brUpdate(float dt) {      /* zona: espera, cierre, dano fuera de ell
     brDmgT += dt;
     if (brDmgT >= 0.5f) {      /* fuera de la zona: dano cada medio segundo, mas fuerte en cada fase */
         brDmgT = 0; float dm = (1.0f + 1.2f * (brPh > 5 ? 5 : brPh)) * 0.5f;
-        if (P.alive && (P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz) > brR * brR) hurtPlayer(dm * 2.0f);
+        if (P.alive && !brAir && (P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz) > brR * brR) hurtPlayer(dm * 2.0f);
         for (int i = 0; i < nbots; i++) {
-            Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy) continue;
+            Bot *b = &bots[i]; if (!b->alive || b->remote || b->dummy || b->air) continue;
             if ((b->x - brCx) * (b->x - brCx) + (b->z - brCz) * (b->z - brCz) > brR * brR) { b->hp -= dm * 2.0f; if (b->hp <= 0) { b->hp = 0.001f; b->armor = 0; gByBot = 1; gAtkX = b->x; gAtkZ = b->z; damageBot(b, 1.0f, 0); gByBot = 0; } }
         }
     }
@@ -17655,9 +17810,9 @@ static void botTgtFill(int tg, BTgt *o, float ex, float ey, float ez) {
 }
 static int facOf(const Bot *b) { return brOn ? b->fac : b->team; }      /* en Battle Royale cada soldado es su propio bando */
 static int botTgtValid(const Bot *b, int tg) {
-    if (tg == -1) return b->team == 0 && P.alive;
+    if (tg == -1) return b->team == 0 && P.alive && !brAir;
     if (tg < 0 || tg >= nbots) return 0;
-    const Bot *t = &bots[tg]; return t->alive && !t->remote && !t->dummy && facOf(t) != facOf(b);
+    const Bot *t = &bots[tg]; return t->alive && !t->air && !t->remote && !t->dummy && facOf(t) != facOf(b);
 }
 static int botTgtPick(const Bot *b, int self, int useLos, float ex, float ey, float ez) {
     int best = -2, bestVis = -1; float bd = 1e18f, from[3] = { b->x, b->py + 1.55f, b->z };
@@ -17677,6 +17832,7 @@ static void updateBots(float dt, int active) {
         Bot *b = &bots[i];
         if (!b->alive) { b->dead += dt; continue; }
         if (b->remote) continue;                                  /* el jugador remoto lo mueve la red */
+        if (b->air) continue;                                     /* Battle Royale: en el avion o cayendo (lo mueve brUpdate) */
         if (b->dummy) { b->state = BS_PATROL; b->crWant = 0; if (b->hitT > 0) b->hitT -= dt; continue; }   /* modo secreto: se quedan quietos */
         if (b->hitT > 0) b->hitT -= dt;
         if (b->shotT > 0) b->shotT -= dt;
@@ -17818,7 +17974,27 @@ static void updateBots(float dt, int active) {
     aiRunsShow = aiRuns;
 }
 
+static void brAirPlayer(const Pad *pd, float dt, int active) {      /* en el avion, en caida libre o con el paracaidas */
+    if (active) {
+        float sens = 0.4f + S.sens * 0.28f, lx = pd->rx * fabsf(pd->rx) * 0.5f + pd->rx * 0.5f, ly = pd->ry * fabsf(pd->ry) * 0.5f + pd->ry * 0.5f;
+        P.yaw -= lx * sens * 2.6f * dt; P.pitch -= ly * sens * 1.8f * dt * (S.invertY ? -1 : 1);
+    }
+    P.pitch = clampf(P.pitch, -1.45f, 1.45f);
+    if (brAir == 1) { P.x = brPx; P.z = brPz; P.y = BR_ALT - 3; P.vx = P.vz = 0; if (active && (pd->pressed & B_CROSS)) brJump(); return; }
+    float ix = active ? pd->lx : 0, iz = active ? -pd->ly : 0, sp = brAir == 2 ? 30.0f : 14.0f;
+    float fx = -sinf(P.yaw), fz = -cosf(P.yaw), rx = cosf(P.yaw), rz = -sinf(P.yaw), k = clampf(dt * 2.0f, 0, 1);
+    P.vx = lerpf(P.vx, (fx * iz + rx * ix) * sp + (brAir == 2 ? brHx * 8 : 0), k); P.vz = lerpf(P.vz, (fz * iz + rz * ix) * sp + (brAir == 2 ? brHz * 8 : 0), k);
+    P.x = clampf(P.x + P.vx * dt, -HALF + 2, HALF - 2); P.z = clampf(P.z + P.vz * dt, -HALF + 2, HALF - 2);
+    if (brAir == 2) { P.vy = -(55.0f + 25.0f * clampf(-P.pitch, 0, 1)); if ((active && (pd->pressed & B_CROSS)) || P.y < 130.0f) { brAir = 3; snd_play(SND_TICK, 0.9f); setBanner("PARACAIDAS ABIERTO", "", 1.2f); } }
+    else P.vy = lerpf(P.vy, -11.0f, clampf(dt * 3.0f, 0, 1));
+    P.y += P.vy * dt;
+    if (P.y <= groundAt(P.x, P.z, P.y, 0.38f) + 0.02f) {      /* aterrizaje */
+        brAir = 0; if (blockedAt(P.x, P.z, 0, 0.38f)) { float cx, cz; navCenter(navSnap(P.x, P.z), &cx, &cz); P.x = cx; P.z = cz; }
+        P.y = groundAt(P.x, P.z, P.y + 1.0f, 0.38f); P.vx = P.vz = P.vy = 0; P.ground = 1; snd_play(SND_STEP, 0.8f);
+    }
+}
 static void updatePlayer(const Pad *pd, float dt, int canAct) {
+    if (brAir && P.alive) { brAirPlayer(pd, dt, mode == M_PLAYING && freeze <= 0); return; }
     float ix = canAct ? pd->lx : 0, iz = canAct ? -pd->ly : 0;
     float il = sqrtf(ix * ix + iz * iz); if (il > 1) { ix /= il; iz /= il; }
 #ifdef PS2_ONLINE
@@ -19559,7 +19735,9 @@ static void drawBots(void) {
             continue;
         }
 #endif
-        if ((botOcc[i] = (unsigned char)ocHidden(b->x - 0.7f, b->py, b->z - 0.7f, b->x + 0.7f, b->py + 2.0f, b->z + 0.7f))) continue;
+        if (b->air == 1) continue;      /* dentro del avion */
+        if (b->air == 3) { obox(b->x, b->py + 3.6f, b->z, 2.4f, 0.12f, 2.4f, 0, RGBA(196, 62, 52, 255)); obox(b->x, b->py + 3.5f, b->z, 1.4f, 0.12f, 2.9f, 0, RGBA(232, 226, 214, 255)); }      /* paracaidas */
+        if ((botOcc[i] = (unsigned char)(!b->air && ocHidden(b->x - 0.7f, b->py, b->z - 0.7f, b->x + 0.7f, b->py + 2.0f, b->z + 0.7f)))) continue;
         drawRig(botModel(i), &b->rg, b->rg.dead ? 0.0f : b->pitch, b->rl ? clampf(b->rlT / 1.7f, 0, 1) : -1.0f, (b->wep > 4 ? 0 : b->wep), b->x, b->py, b->z, b->yaw, b->team ? 0.8f : 1.0f, b->team ? 0.95f : 1.0f, b->team ? 1.3f : 1.0f, 0);      /* aliados con tinte azulado */
 #ifdef PS2_ONLINE
         if (b->plating) {      /* placa en las manos: sube desde la cadera, se muestra y baja al chaleco */
@@ -19579,11 +19757,12 @@ static void drawBots(void) {
  * 7,7-14   bodega con luz roja: tu y 16 soldados sentados en los bancos (turbulencia)
  * 14-18,4  luz verde: se levantan, caminan por el pasillo hacia la rampa trasera, que se abre; saltan al vacio
  * 18,4-19,7 destello blanco y empieza la partida */
-#define INTRO_END 19.7f
+#define INTRO_END 18.6f
 static float introT, introWhite; static Rig introRig[BR_BOTS + 1];
-static void introPlane(float px, float py, float pz) {      /* modelo del avion: nariz hacia +z; unos 33 m de largo y 31 m de envergadura */
+static void introPlane(float px, float py, float pz, float ang) {      /* modelo del avion: nariz hacia +z; unos 33 m de largo y 31 m de envergadura */
     const u32c BODY = RGBA(150, 156, 160, 255), WING = RGBA(136, 142, 148, 255), ENG = RGBA(106, 112, 118, 255), WIN = RGBA(24, 30, 38, 255), DK = RGBA(30, 30, 34, 255), BEL = RGBA(122, 128, 132, 255), RED = RGBA(200, 40, 40, 255);
-#define PB(x, y, z, hx, hy, hz, yw, c) obox(px + (x), py + (y), pz + (z), hx, hy, hz, yw, c)
+    const float ca = cosf(ang), sa = sinf(ang);
+#define PB(x, y, z, hx, hy, hz, yw, c) obox(px + (x) * ca + (z) * sa, py + (y), pz - (x) * sa + (z) * ca, hx, hy, hz, (yw) + ang, c)
     PB(0, 0, 0, 2.0f, 2.1f, 12, 0, BODY);
     PB(0, -0.2f, 13.5f, 1.7f, 1.8f, 1.5f, 0, BODY); PB(0, -0.4f, 15.2f, 1.2f, 1.4f, 1.2f, 0, BODY); PB(0, -0.5f, 16.5f, 0.7f, 0.9f, 0.5f, 0, BODY);
     PB(-0.95f, 0.45f, 16.45f, 0.22f, 0.28f, 0.06f, 0, WIN); PB(0.95f, 0.45f, 16.45f, 0.22f, 0.28f, 0.06f, 0, WIN);      /* parabrisas */
@@ -19621,11 +19800,11 @@ static void introUpdate(float dt, const Pad *pd) {
     if (introT >= INTRO_END) { startBR(); introWhite = 1.0f; }
 }
 static void introStart(void) {
-    memset(introRig, 0, sizeof(introRig)); introT = 0; introWhite = 0; curMap = MAP_ISLAND; brOn = 0; sandbox = 0; mode = M_INTRO; sel = 0;
+    memset(introRig, 0, sizeof(introRig)); introT = 0; introWhite = 0; brOn = 0; sandbox = 0; curMap = MAP_ISLAND; buildWorld(); brBuilt = 1; mode = M_INTRO; sel = 0;      /* el mapa se construye durante la intro; startBR lo reutiliza */
 }
 static void drawIntro(float dt) {
     float t = introT, u = SH / 224.0f;
-    camRoll = 0; camFovAdd = 0;
+    camRoll = 0; camFovAdd = 0; fogN = 28.0f; fogR = 60.0f;
     if (t < 7.4f) {      /* ---- exterior: el avion sale de las nubes y viene de frente ---- */
         setCamera(0, 2.0f, 0, 0.03f * sinf(t * 0.5f), 0.11f + 0.015f * sinf(t * 0.7f));
         for (int gx = 0; gx < 6; gx++) for (int gz = 0; gz < 7; gz++) {      /* capa de nubes: bloques blancos con la cima irregular */
@@ -19633,7 +19812,7 @@ static void drawIntro(float dt) {
             obox(cx, top - 5.0f, cz, 24, 5, 22, 0, ((gx + gz) & 1) ? RGBA(216, 222, 234, 255) : RGBA(204, 210, 224, 255));
         }
         float D = 100.0f - 9.0f * t, py = lerpf(-10.0f, 5.5f, sstep(1.0f, 5.5f, t));
-        introPlane(0.4f * sinf(t * 0.6f), py, -D);
+        introPlane(0.4f * sinf(t * 0.6f), py, -D, 0);
     } else {             /* ---- interior ---- */
         float ti = t - 7.7f, tr, tg, tb; u32c lamp;
         int green = t >= 14.0f;
@@ -19654,9 +19833,8 @@ static void drawIntro(float dt) {
             int i = bi++, rank = 0; for (int o = 0; o < 17; o++) if (o != 3 && (zs[o] < zs[sl] || (zs[o] == zs[sl] && o < sl))) rank++;
             Rig *g = &introRig[i]; g->t += dt;
             float ts = 14.3f + 0.05f * i, tw = fmaxf(ts + 1.0f, 15.2f + 0.2f * rank), wk = t > tw ? t - tw : 0.0f;
-            float lane = sl < 9 ? -0.75f : 0.75f, x = lerpf(xs[sl], lane, sstep(tw, tw + 0.5f, t)), z = zs[sl] - 3.0f * wk, y = 0.0f, yaw = lerpf(ys0[sl], 0.0f, sstep(ts + 0.4f, ts + 1.1f, t));
-            g->sit = 1.0f - sstep(ts, ts + 0.7f, t); g->spd = wk > 0 ? 3.4f : 0.0f; g->run = 0.4f; g->phase += g->spd * dt * 2.1f;
-            if (z < -9.2f) { float vt = (-9.2f - z) / 3.0f; y = -4.9f * vt * vt * 2.0f - 1.5f * vt; if (y < -25.0f) continue; }      /* salta por la rampa y cae */
+            float lane = sl < 9 ? -0.75f : 0.75f, x = lerpf(xs[sl], lane, sstep(tw, tw + 0.5f, t)), z = fmaxf(zs[sl] - 3.0f * wk, -8.0f + 0.55f * rank), y = 0.0f, yaw = lerpf(ys0[sl], 0.0f, sstep(ts + 0.4f, ts + 1.1f, t));
+            g->sit = 1.0f - sstep(ts, ts + 0.7f, t); g->spd = (wk > 0 && z > -8.0f + 0.55f * rank + 0.02f) ? 3.4f : 0.0f; g->run = 0.4f; g->phase += g->spd * dt * 2.1f;
             drawRig(&voxM[S.skin < 3 ? S.skin : i % 3], g, 0.0f, -1.0f, WEPS[i & 7], x, y, z, yaw, tr * 1.1f, tg * 1.1f, tb * 1.1f, 0);
         }
     }
@@ -19668,11 +19846,11 @@ static void drawIntro(float dt) {
         drawText(SW * 0.07f, SH * 0.70f + 28 * u, u * 0.8f, "17 JUGADORES   BATTLE ROYALE", RGBA(200, 206, 212, 255));
     }
     if (t >= 8.5f && t < 14.2f) { char b[40]; snprintf(b, 40, "SALTO EN %d", (int)ceilf(14.2f - t)); drawTextC(SW * 0.5f, SH * 0.80f, u * 1.4f, b, RGBA(255, 120, 110, 255)); }
-    else if (t >= 14.2f && t < 18.4f) drawTextC(SW * 0.5f, SH * 0.80f, u * 1.6f, "A SALTAR", RGBA(120, 255, 140, 255));
+    else if (t >= 14.2f && t < 18.2f) drawTextC(SW * 0.5f, SH * 0.80f, u * 1.6f, "PREPARATE", RGBA(120, 255, 140, 255));
     if (t > 1.0f) drawText(SW - 70 * u, SH * 0.90f + 3 * u, u * 0.7f, "X OMITIR", RGBA(160, 170, 176, 255));
     float a = t < 7.2f ? fmaxf(1 - sstep(0, 0.9f, t), sstep(6.4f, 7.2f, t)) : (t < 7.7f ? 1.0f : 1 - sstep(7.7f, 8.5f, t));
     if (a > 0.001f) gfx_rect(0, 0, SW, SH, RGBA(0, 0, 0, (int)(a * 255)));
-    float w = sstep(18.0f, 19.2f, t); if (w > 0.001f) gfx_rect(0, 0, SW, SH, RGBA(255, 255, 255, (int)(w * 255)));
+    float w = sstep(17.4f, 18.5f, t); if (w > 0.001f) gfx_rect(0, 0, SW, SH, RGBA(0, 0, 0, (int)(w * 255)));
 }
 
 static float dbgYaw = 0;   /* solo para pruebas */
@@ -20387,7 +20565,7 @@ static void drawWeaponModel(void) {
         swap = fmaxf(swap, 1.7f * pl);
     }
 #endif
-    drawVM(wsel, kick, swap, wReload > 0 ? clampf(1 - wReload / W[wsel].reload, 0, 1) : 0, wReload > 0, spd);
+    if (!brAir) drawVM(wsel, kick, swap, wReload > 0 ? clampf(1 - wReload / W[wsel].reload, 0, 1) : 0, wReload > 0, spd);
 #ifdef PS2_ONLINE
     if (bfNadeSt) drawNadeVM();
     if (bfPlateSt) drawPlateVM();
@@ -20483,6 +20661,9 @@ static void drawHud(void) {
         snprintf(buf, 64, "SOLDADOS %d   BAJAS %d", aliveBots(), kills); drawTextC(SW * 0.5f, my * 0.7f + 10 * t, t * 0.8f, buf, RGBA(143, 160, 166, 255));
         drawTextC(SW * 0.5f, my * 0.7f + 19 * t, t * 0.65f, LAB_HINT, RGBA(143, 160, 166, 255));
     } else if (brOn) {
+        if (brAir) { char ab[48]; float tt = SH / 224.0f;
+            if (brAir == 1) snprintf(ab, 48, "X: SALTAR DEL AVION"); else if (brAir == 2) snprintf(ab, 48, "X: ABRIR PARACAIDAS   ALT %d M", (int)P.y); else snprintf(ab, 48, "PARACAIDAS   ALT %d M", (int)P.y);
+            drawTextC(SW * 0.5f, SH * 0.78f, tt * 1.0f, ab, RGBA(255, 226, 120, 255)); }
         snprintf(buf, 64, "BATTLE ROYALE   VIVOS %d", aliveBots() + (P.alive ? 1 : 0)); drawTextC(SW * 0.5f, my * 0.7f, t * 1.0f, buf, RGBA(232, 236, 233, 255));
         { float zd = sqrtf((P.x - brCx) * (P.x - brCx) + (P.z - brCz) * (P.z - brCz)); int out = zd > brR, secs = brPh >= 6 ? 0 : (int)((brShrink ? BR_SHR[brPh] : BR_HOLD[brPh]) - brPhT);
           snprintf(buf, 64, brPh >= 6 ? "ZONA FINAL" : (brShrink ? "ZONA CERRANDOSE  %d S" : "ZONA SE CIERRA EN %d S"), secs < 0 ? 0 : secs); drawTextC(SW * 0.5f, my * 0.7f + 10 * t, t * 0.9f, buf, brShrink ? RGBA(224, 128, 58, 255) : RGBA(91, 180, 214, 255));
@@ -20864,7 +21045,7 @@ void game_frame(const Pad *pd, float dt) {
     int inGame = mode == M_PLAYING || mode == M_ROUNDEND || mode == M_PAUSE;
     if (inGame) charAnim(mode == M_PLAYING ? pd0 : NULL, dt);      /* animacion del jugador: cada pasada, con el tiempo del cuadro */
     if (mode == M_PLAYING || mode == M_ROUNDEND) {
-        int canAct = mode == M_PLAYING && freeze <= 0;
+        int canAct = mode == M_PLAYING && freeze <= 0 && !brAir;
         if (doLogic) {      /* LOGICA: con interpolacion solo en una de cada dos pasadas, con dt = tiempo real de esas dos */
         dt = ldt; if (interpOn) ipCapture();
         if (mode == M_PLAYING && freeze > 0) freeze -= dt;
@@ -21112,6 +21293,7 @@ void game_frame(const Pad *pd, float dt) {
     PF(PF_MISC);
     gfx_begin(SKY);
     if (mode == M_INTRO) { drawIntro(dt); goto introDone; }
+    if (brOn) { float hh = fmaxf(0, camY - 3); fogN = 60 + hh * 1.5f; fogR = 90 + hh * 2.0f; } else { fogN = 28.0f; fogR = 60.0f; }      /* Battle Royale: mas vision, y mas aun desde el aire */
     if (inGame) {
         float bob = P.ground ? sinf(P.bob * 2) * 0.035f * clampf(sqrtf(P.vx * P.vx + P.vz * P.vz) / 5, 0, 1) : 0;
         { /* sensacion de movimiento: inclinacion lateral al desplazarse y apertura de campo al correr */
@@ -21125,6 +21307,7 @@ void game_frame(const Pad *pd, float dt) {
 #endif
         }
         if (!P.alive && mode == M_PLAYING && !sandbox && !netMode && specBot() >= 0) { const Bot *sb = &bots[specIdx]; setCamera(sb->x, sb->py + 1.55f - 0.5f * sb->rg.crouch, sb->z, sb->yaw, 0.0f); }      /* muerto: ves por los ojos de un aliado */
+        else if (brAir == 1) { float cp = cosf(P.pitch), sp = sinf(P.pitch); setCamera(brPx + sinf(P.yaw) * cp * 42.0f, BR_ALT + 1.0f - sp * 42.0f, brPz + cosf(P.yaw) * cp * 42.0f, P.yaw, P.pitch); }      /* en el avion: camara orbital alrededor del avion */
         else if (S.cam) { float cx, cy, cz; tpsCamera(&cx, &cy, &cz); setCamera(cx, cy, cz, P.yaw, P.pitch); }
         else setCamera(P.x + bfLeanOffX, P.y + 1.62f - 0.5f * P.cr - bfLeanDrop + bob - (P.alive ? 0 : 1.1f), P.z + bfLeanOffZ, P.yaw, P.pitch);
 #ifdef PS2_ONLINE
@@ -21148,10 +21331,10 @@ void game_frame(const Pad *pd, float dt) {
     occBuild();
     PF(PF_OCCL);
     drawFloor();
-    drawZone();
     PF(PF_FLOOR);
     for (int i = 0; i < nbox; i++) {
         Box *b = &boxes[i];
+        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ, hr = fmaxf(fmaxf(b->x1 - b->x0, b->z1 - b->z0), b->top - b->bot) * 0.5f, lim = fogN + fogR + hr + 8.0f; if (dx * dx + dz * dz > lim * lim) continue; }      /* la isla es enorme: solo se dibuja hasta donde la niebla ya lo tapa del todo; asi no se ve aparecer nada de golpe */
         if (!sphereVis((b->x0 + b->x1) * .5f, (b->top + b->bot) * .5f, (b->z0 + b->z1) * .5f, sqrtf((b->x1 - b->x0) * (b->x1 - b->x0) * .25f + (b->top - b->bot) * (b->top - b->bot) * .25f + (b->z1 - b->z0) * (b->z1 - b->z0) * .25f))) continue;      /* fuera de la vista: sin proyectar 8 vertices */
         if (ocHidden(b->x0, b->bot, b->z0, b->x1, b->top, b->z1)) continue;
         oboxNC((b->x0 + b->x1) * .5f, (b->top + b->bot) * .5f, (b->z0 + b->z1) * .5f, (b->x1 - b->x0) * .5f, (b->top - b->bot) * .5f, (b->z1 - b->z0) * .5f, 0, b->col);      /* sphereVis ya se probo arriba */
@@ -21159,6 +21342,9 @@ void game_frame(const Pad *pd, float dt) {
     PF(PF_WORLD);
     specSkip = (!P.alive && mode == M_PLAYING && !sandbox && !netMode) ? specBot() : -1;      /* el aliado que observas no se dibuja: la camara esta en su cabeza */
     drawBots();
+    if (brFly) introPlane(brPx, BR_ALT, brPz, brPA);      /* el avion de transporte vuela sobre la isla */
+    if (brAir == 3) obox(P.x, P.y + 4.2f, P.z, 2.6f, 0.14f, 2.6f, P.yaw, RGBA(196, 62, 52, 255));      /* tu paracaidas */
+    drawZone();      /* al final: es translucida y se mezcla con lo ya dibujado */
     PF(PF_BOTS);
 #ifdef PS2_ONLINE
     bfDrawNades();
@@ -21301,7 +21487,7 @@ void game_frame(const Pad *pd, float dt) {
     if (mpNoticeT > 0 && mode != M_PLAYING) drawTextC(SW * 0.5f, SH * 0.86f, t * 0.9f, mpNotice, RGBA(224, 128, 58, 255));
 #endif
 introDone:;
-    if (introWhite > 0 && mode != M_INTRO) { gfx_rect(0, 0, SW, SH, RGBA(255, 255, 255, (int)(clampf(introWhite, 0, 1) * 255))); introWhite -= dt * 0.9f; }      /* el destello de salto se disipa al empezar la partida */
+    if (introWhite > 0 && mode != M_INTRO) { gfx_rect(0, 0, SW, SH, RGBA(0, 0, 0, (int)(clampf(introWhite, 0, 1) * 255))); introWhite -= dt * 0.9f; }      /* el destello de salto se disipa al empezar la partida */
     fpsDraw();
     PF(PF_HUD);
     pfDraw();
