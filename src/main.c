@@ -27408,6 +27408,13 @@ static void fogColor(u32c base, float shade, float dist, float *r, float *g, flo
     *r = lerpf(CR(base) * shade, CR(SKY), f); *g = lerpf(CG(base) * shade, CG(SKY), f); *b = lerpf(CB(base) * shade, CB(SKY), f);
 }
 
+/* "Textura" sin coste de poligonos: un ruido de posicion en el color de cada vertice (los vertices compartidos dan el mismo valor, asi que no hay costuras) hace que paredes, techos y suelo
+ * se vean moteados como concreto, pasto o madera en vez de un color liso. Solo se usa en la isla. */
+static float texN(float x, float y, float z) {
+    unsigned h = (unsigned)((int)floorf(x * 1.5f) * 73856093) ^ (unsigned)((int)floorf(y * 1.5f) * 19349663) ^ (unsigned)((int)floorf(z * 1.5f) * 83492791);
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return (float)(h & 1023) * (1.0f / 1023.0f) - 0.5f;      /* -0.5 .. 0.5 */
+}
 static const int FACE[6][4] = { {0,4,6,2}, {1,3,7,5}, {0,1,5,4}, {2,6,7,3}, {0,2,3,1}, {4,5,7,6} };
 static const float FN[6][3] = { {-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1} };
 
@@ -27429,7 +27436,7 @@ static void oboxNC(float cx, float cy, float cz, float hw, float hh, float hd, f
             { float lx = (ci & 1) ? hw : -hw, ly = (ci & 2) ? hh : -hh, lz = (ci & 4) ? hd : -hd; p[0] = cx + lx * yc + lz * ys; p[1] = cy + ly; p[2] = cz - lx * ys + lz * yc; }
             if (!(have >> ci & 1)) { toView(p[0], p[1], p[2], &pv[ci][0], &pv[ci][1], &pv[ci][2]); have |= 1u << ci; }      /* cada vertice se proyecta una sola vez, y solo si lo ve alguna cara */
             v[k].x = pv[ci][0]; v[k].y = pv[ci][1]; v[k].z = pv[ci][2];
-            fogColor(col, shade, dist, &v[k].r, &v[k].g, &v[k].b);
+            fogColor(col, curMap == MAP_ISLAND ? shade * (1.0f + 0.17f * texN(p[0], p[1], p[2]) * (1.0f - clampf((dist - 20.0f) / 50.0f, 0, 1))) : shade, dist, &v[k].r, &v[k].g, &v[k].b);      /* moteado que se desvanece con la distancia (de lejos la niebla manda) */
 #ifdef PS2_ONLINE
             {   /* iluminacion: oscurece cerca del suelo (oclusion) y vira calido al sol / frio en sombra */
                 float ao = 0.76f + 0.24f * clampf(p[1] / 2.4f, 0, 1), wm = clampf(lit * 0.5f + 0.5f, 0, 1), fg = clampf((dist - 28.0f) / 60.0f, 0, 1);
@@ -27479,7 +27486,8 @@ static u32c islandCol(float cx, float cz, int par) {      /* color del suelo de 
 static void drawFloorIsland(void) {      /* suelo en 4 colores lisos (mar, arena, pasto, concreto); las celdas contiguas del mismo color se juntan en una sola franja */
     static const u32c FC[4] = { RGBA(36, 68, 92, 255), RGBA(172, 156, 114, 255), RGBA(66, 106, 54, 255), RGBA(122, 124, 124, 255) };
     float h = camY; int ft = h > 60 ? 50 : (h > 8 ? 20 : 10), s = ft / 10, nt = (int)ceilf(HALF * 2 / ft); float Rv = fminf(fogN + fogR, 1500.0f) + ft;
-    float maxRun = h > 60 ? 450.0f : (h > 8 ? 120.0f : 50.0f); int rt = (int)fmaxf(1.0f, maxRun / ft);
+    float maxRun = h > 60 ? 450.0f : (h > 8 ? 120.0f : 50.0f); int rt = (int)fmaxf(1.0f, maxRun / ft), rtNear = h > 60 ? rt : (int)fmaxf(1.0f, 30.0f / ft);      /* cerca de la camara las franjas se cortan cada ~30 m para que el moteado se note */
+    static const float FAMP[4] = { 0.05f, 0.11f, 0.20f, 0.12f };
     if (!isClsOk) return;
     int i0 = (int)floorf((camX - Rv + HALF) / ft), i1 = (int)floorf((camX + Rv + HALF) / ft), j0 = (int)floorf((camZ - Rv + HALF) / ft), j1 = (int)floorf((camZ + Rv + HALF) / ft);
     if (i0 < 0) i0 = 0; if (j0 < 0) j0 = 0; if (i1 >= nt) i1 = nt - 1; if (j1 >= nt) j1 = nt - 1;
@@ -27487,13 +27495,14 @@ static void drawFloorIsland(void) {      /* suelo en 4 colores lisos (mar, arena
         float z0 = -HALF + j * ft, z1 = fminf(z0 + ft, HALF); int cj = j * s + s / 2; if (cj > 103) cj = 103;
         for (int i = i0; i <= i1; ) {
             int ci = i * s + s / 2; if (ci > 103) ci = 103; int cl = isCls[cj * 104 + ci], e = i + 1;
-            while (e <= i1 && e - i < rt) { int ce = e * s + s / 2; if (ce > 103) ce = 103; if (isCls[cj * 104 + ce] != cl) break; e++; }
+            int rtc = (fabsf(-HALF + i * ft - camX) < 100.0f && fabsf(z0 - camZ) < 100.0f) ? rtNear : rt;
+            while (e <= i1 && e - i < rtc) { int ce = e * s + s / 2; if (ce > 103) ce = 103; if (isCls[cj * 104 + ce] != cl) break; e++; }
             float xa = -HALF + i * ft, xb = fminf(-HALF + e * ft, HALF), mx = (xa + xb) * .5f - camX, mz = (z0 + z1) * .5f - camZ, rad = sqrtf((xb - xa) * (xb - xa) + (z1 - z0) * (z1 - z0)) * 0.5f;
             i = e;
             if (sqrtf(mx * mx + mz * mz) - rad > Rv || !sphereVis((xa + xb) * .5f, 0, (z0 + z1) * .5f, rad)) continue;
             if (h < 8 && ocHidden(xa, 0, z0, xb, 0, z1)) continue;
             V v[4]; float px[4] = { xa, xb, xb, xa }, pz[4] = { z0, z0, z1, z1 };
-            for (int k = 0; k < 4; k++) { float dx = px[k] - camX, dz = pz[k] - camZ; toView(px[k], 0, pz[k], &v[k].x, &v[k].y, &v[k].z); fogColor(FC[cl], 1.0f, sqrtf(dx * dx + dz * dz), &v[k].r, &v[k].g, &v[k].b); }
+            for (int k = 0; k < 4; k++) { float dx = px[k] - camX, dz = pz[k] - camZ; toView(px[k], 0, pz[k], &v[k].x, &v[k].y, &v[k].z); float dd = sqrtf(dx * dx + dz * dz); fogColor(FC[cl], 1.0f + FAMP[cl] * (texN(px[k], 0, pz[k]) + 0.5f * texN(px[k] * 0.37f, 3.0f, pz[k] * 0.37f)) * (1.0f - clampf((dd - 60.0f) / 160.0f, 0, 1)), dd, &v[k].r, &v[k].g, &v[k].b); }
             emitPoly(v, 4, 0);
         }
     }
@@ -32312,7 +32321,7 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
     float pitch = d->tilt[0] * k + kick * 0.7f, yaw = d->tilt[1] * k + 0.05f - swap * 0.4f, roll = d->tilt[2] * k - swap * 0.5f;
 #ifdef PS2_ONLINE
     /* apuntando: el arma pasa al centro y la mira queda a la altura del ojo; corriendo: arma baja y ladeada */
-    static const float ADSP[6][3] = { { 0, -0.068f, 0.33f }, { 0, -0.118f, 0.165f }, { 0, -0.064f, 0.235f }, { 0, -0.112f, 0.25f }, { 0, -0.050f, 0.162f }, { 0.004f, -0.012f, 0.325f } };      /* la mira de hierro (o el punto rojo) queda a la altura exacta de la mira blanca: hy = -(altura de la mira en el arma) */   /* AK: 1,5 cm mas abajo para que el ojo quede por encima del cuerpo y se vean sus tapas superiores (antes quedaban de canto y el arma parecia invisible) */   /* hz = distancia ojo-mira trasera (0,30 m; 0,34 el punto rojo; 0,40 el AK) menos (z de la mira - z del agarre): la mira se ve grande y cerca como en el video y la culata queda detras de la camara */
+    static const float ADSP[6][3] = { { 0, -0.134f, 0.33f }, { 0, -0.200f, 0.165f }, { 0, -0.123f, 0.235f }, { 0, -0.212f, 0.25f }, { 0, -0.130f, 0.197f }, { 0, -0.0675f, 0.325f } };      /* ADS: el arma se coloca por su punto de agarre (grip), asi que para que la mira quede en el punto blanco hy = grip_y - altura_de_la_mira (VP70: -0.055 - 0.065 = -0.120; AK: -0.085 - 0.045 = -0.130; Glock: -0.055 - 0.0125 = -0.0675) */
     float ad = bfAds, sa = bfSprA; bobx *= 1 - 0.85f * ad; boby *= 1 - 0.85f * ad;
     yaw = yaw * (1 - ad) + 0.0f * ad + 0.32f * sa; pitch = pitch * (1 - 0.6f * ad) + (-0.30f) * sa; roll = roll * (1 - ad) + 0.25f * sa;
 #endif
@@ -32334,7 +32343,7 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
     float hx = d->base[0] - 0.09f * k + bobx, hy = d->base[1] - swap * 0.3f + 0.05f * k - kick * 0.02f - boby, hz = d->base[2] - kick * 0.9f - 0.06f * k;
 #ifdef PS2_ONLINE
     float adp[3] = { ADSP[w][0], ADSP[w][1], ADSP[w][2] };
-    if (w == 4) { if (akAtt & (brOn ? akOwn : 3) & 2) { adp[1] = -0.056f; adp[2] = 0.244f; } else { adp[1] = -0.047f; adp[2] = 0.197f; } }      /* AK nuevo: con la mira puesta se apunta por ella; sin mira, por las miras de hierro */
+    if (w == 4) { if (akAtt & (brOn ? akOwn : 3) & 2) { adp[1] = -0.137f; adp[2] = 0.244f; } else { adp[1] = -0.130f; adp[2] = 0.197f; } }      /* AK nuevo: con la mira puesta se apunta por ella; sin mira, por las miras de hierro */
     hx = lerpf(hx, adp[0] + bobx, ad * (1 - k)); hy = lerpf(hy, adp[1] - swap * 0.3f - kick * 0.01f, ad * (1 - k)); hz = lerpf(hz, adp[2] - kick * 0.5f, ad * (1 - k));
     hx += 0.05f * sa; hy -= 0.07f * sa; hz -= 0.05f * sa;
 #endif
@@ -33388,7 +33397,7 @@ void game_frame(const Pad *pd, float dt) {
             camRollBase = lerpf(camRollBase, clampf(-rs * 0.0055f, -0.03f, 0.03f) * (P.alive ? 1 : 0), clampf(dt * 8, 0, 1));
             camRoll = camRollBase;      /* los efectos de abajo se suman a la base cada cuadro: antes se sumaban a camRoll y se acumulaban (el giro al asomarse salia ~7 veces mayor) */
 #ifdef PS2_ONLINE
-            camFovAdd = lerpf(camFovAdd, (5.0f * anRun * (1 - anAim) + 3.0f * bfSprA) * (P.alive ? 1 : 0) - 16.0f * bfAds, clampf(dt * 9, 0, 1));
+            camFovAdd = lerpf(camFovAdd, (5.0f * anRun * (1 - anAim) + 3.0f * bfSprA) * (P.alive ? 1 : 0) - (16.0f + ((wsel == 4 && (akAtt & (brOn ? akOwn : 3) & 2)) ? 6.0f : 0.0f)) * bfAds, clampf(dt * 9, 0, 1));      /* ADS: acerca la vista (mas con la mira del AK) */
 #else
             camFovAdd = lerpf(camFovAdd, 5.0f * anRun * (1 - anAim) * (P.alive ? 1 : 0), clampf(dt * 5, 0, 1));
 #endif
