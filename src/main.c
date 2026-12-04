@@ -27986,8 +27986,8 @@ static int sphereVis(float wx, float wy, float wz, float r) {
  * la profundidad maxima de la pared mas cercana que la cubre ENTERA. Despues, cualquier objeto (caja, baldosa de suelo, soldado, cadaver) cuya
  * caja de pantalla cae dentro de celdas cubiertas por paredes mas cercanas que el, ni se transforma ni se dibuja. Es conservador:
  * ante la duda se dibuja. */
-#define OC_W 32
-#define OC_H 24
+#define OC_W 48
+#define OC_H 32
 static float ocFar[OC_H][OC_W]; static int ocOn, ocCulled, ocCulledShow;
 static int ocProject(float wx, float wy, float wz, float *sx, float *sy, float *sz) {
     float x, y, z; toView(wx, wy, wz, &x, &y, &z); if (z < NEAR) return 0;
@@ -28030,7 +28030,7 @@ static void occBuild(void) {
     ocCulledShow = ocCulled; ocCulled = 0; ocOn = 1; frCulledShow = frCulled; frCulled = 0;
     for (int k = 0; k < nbox; k++) {
         const Box *b = &boxes[k]; if (b->top < 0.6f || b->bot > 0.3f) continue;      /* las losas flotantes no ocultan lo de abajo */
-        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ; if (dx * dx + dz * dz > 250.0f * 250.0f || camY > 8) continue; }
+        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ; if (dx * dx + dz * dz > 140.0f * 140.0f || camY > 25) continue; }      /* oclusores: hasta la distancia de dibujado (120 m) y mientras no estes muy alto */
         if (camZ < b->z0) ocFace(b->x0, b->z0, b->x1, b->z0, b->top); else if (camZ > b->z1) ocFace(b->x0, b->z1, b->x1, b->z1, b->top);
         if (camX < b->x0) ocFace(b->x0, b->z0, b->x0, b->z1, b->top); else if (camX > b->x1) ocFace(b->x1, b->z0, b->x1, b->z1, b->top);
     }
@@ -28223,19 +28223,11 @@ static void drawFloorIsland(void) {      /* suelo en 4 colores lisos (mar, arena
             while (e <= i1 && e - i < rtc) { int ce = e * s + s / 2; if (ce > 103) ce = 103; if (isCls[cj * 104 + ce] != cl) break; e++; }
             float xa = -HALF + i * ft, xb = fminf(-HALF + e * ft, HALF), mx = (xa + xb) * .5f - camX, mz = (z0 + z1) * .5f - camZ, rad = sqrtf((xb - xa) * (xb - xa) + (z1 - z0) * (z1 - z0)) * 0.5f;
             i = e;
+            if (cl == 0) continue;      /* el mar no se dibuja: la isla es un disco y fuera de ella solo hay niebla (el color del cielo) */
             if (sqrtf(mx * mx + mz * mz) - rad > Rv || !sphereVis((xa + xb) * .5f, 0, (z0 + z1) * .5f, rad)) continue;
-            if (h < 8 && ocHidden(xa, 0, z0, xb, 0, z1)) continue;
+            if (h < 25 && ocHidden(xa, 0, z0, xb, 0, z1)) continue;
             V v[4]; float px[4] = { xa, xb, xb, xa }, pz[4] = { z0, z0, z1, z1 };
             for (int k = 0; k < 4; k++) { float dx = px[k] - camX, dz = pz[k] - camZ; toView(px[k], 0, pz[k], &v[k].x, &v[k].y, &v[k].z); float dd = sqrtf(dx * dx + dz * dz); fogColor(FC[cl], 1.0f + FAMP[cl] * (texN(px[k], 0, pz[k]) + 0.5f * texN(px[k] * 0.37f, 3.0f, pz[k] * 0.37f)) * (1.0f - clampf((dd - 60.0f) / 160.0f, 0, 1)), dd, &v[k].r, &v[k].g, &v[k].b); }
-            emitPoly(v, 4, 0);
-        }
-    }
-    {   /* el borde del mapa es mar: cuatro losas enormes alrededor del cuadrado de la isla */
-        const float E = HALF, F = HALF + 4000.0f;
-        const float qx[4][4] = { { -F, F, F, -F }, { -F, F, F, -F }, { -F, -E, -E, -F }, { E, F, F, E } }, qz[4][4] = { { -F, -F, -E, -E }, { E, E, F, F }, { -E, -E, E, E }, { -E, -E, E, E } };
-        for (int q = 0; q < 4; q++) {
-            V v[4]; float mx = (qx[q][0] + qx[q][2]) * 0.5f - camX, mz = (qz[q][0] + qz[q][2]) * 0.5f - camZ, dist = sqrtf(mx * mx + mz * mz);
-            for (int k = 0; k < 4; k++) { toView(qx[q][k], 0, qz[q][k], &v[k].x, &v[k].y, &v[k].z); fogColor(FC[0], 1.0f, fminf(dist, (float)fogN + fogR), &v[k].r, &v[k].g, &v[k].b); }
             emitPoly(v, 4, 0);
         }
     }
@@ -28632,6 +28624,7 @@ static void drawCrates(void) {
     for (int i = 0; i < ncr; i++) {
         float dx = crX[i] - camX, dz = crZ[i] - camZ; if (dx * dx + dz * dz > lim * lim) continue;
         float x = crX[i], y = crY[i], z = crZ[i], yw = crYaw[i];
+        if (!sphereVis(x, y + 2.0f, z, 3.5f) || ocHidden(x - 0.7f, y, z - 0.7f, x + 0.7f, y + (crSt[i] == 0 ? 5.4f : 1.3f), z + 0.7f)) continue;      /* fuera de la vista o tapada por una pared: ni la caja ni su haz de luz */
         obox(x, y + 0.3f, z, 0.6f, 0.3f, 0.38f, yw, WOOD);
         obox(x, y + 0.2f, z, 0.62f, 0.05f, 0.4f, yw, BAND); obox(x, y + 0.5f, z, 0.62f, 0.05f, 0.4f, yw, BAND);
         if (crSt[i] == 0) { obox(x, y + 0.64f, z, 0.6f, 0.07f, 0.38f, yw, LID); obox(x, y + 3.0f, z, 0.05f, 2.4f, 0.05f, 0, BEAM); }
@@ -32440,9 +32433,16 @@ static const Model *botModel(int i) {
 }
 
 /* Alimenta el esqueleto de cada soldado con su movimiento real (velocidad medida) y sus estados. */
-static void updateRigs(float dt) {
+static void updateRigs(float dt0) {
+    static float rgAcc[MAXBOT]; static unsigned rgTick; rgTick++;
     for (int i = 0; i < nbots; i++) {
         Bot *b = &bots[i];
+        float dt = dt0;
+        if (brOn && b->alive && !b->remote && !b->unused) {      /* Battle Royale: los soldados lejanos animan su esqueleto 1 de cada 4 pasadas (con el tiempo acumulado) */
+            float fx = b->x - camX, fz = b->z - camZ;
+            if (fx * fx + fz * fz > 70.0f * 70.0f) { rgAcc[i] += dt0; if ((rgTick + (unsigned)i) & 3u) continue; dt = rgAcc[i]; rgAcc[i] = 0; }
+            else rgAcc[i] = 0;
+        }
         float vx = (b->x - b->px) / (dt > 1e-4f ? dt : 1e-4f), vz = (b->z - b->pz) / (dt > 1e-4f ? dt : 1e-4f);
         if (!b->rg.init) { vx = vz = 0; }
         b->px = b->x; b->pz = b->z;
@@ -34766,7 +34766,11 @@ static void drawVM(int w, float kick, float swap, float u, int reloading, float 
         if (magSeated) { magItem(3, 0, -0.1f, 0.03f); wbox(-0.052f, -0.07f, 0.03f, 0.004f, 0.02f, 0.05f, GL); }
     }
     
-    int showH = reloading || iu >= 0 || w == 2;      /* manos solo en animaciones (recarga, inspeccion) y escopeta; en reposo / apuntando no se ven los cubos junto al arma */
+#ifdef PS2_ONLINE
+    int showH = reloading || iu >= 0 || w == 2 || ad < 0.35f;      /* las manos vuelven a verse (como antes); solo se ocultan al apuntar, para no tapar la mira */
+#else
+    int showH = 1;
+#endif
     if (!showH) { } else
     if (w == 5) handRGlock(AR); else if (pw) handRPistol(AR); else handR(d->grip[0], d->grip[1] + 0.012f, d->grip[2] + 0.004f, AR, 0);      /* escopeta: sin cubos negros junto a la empunadura */      /* pistola: manos propias, medidas sobre el VP70 */
     float lx = lh[0], ly = lh[1], lz = lh[2];
@@ -35738,7 +35742,7 @@ void game_frame(const Pad *pd, float dt) {
     PF(PF_MISC);
     gfx_begin(SKY);
     if (mode == M_INTRO) { drawIntro(dt); goto introDone; }
-    if (brOn) { float hh = fmaxf(0, camY - 3); fogN = 60 + hh * 1.5f; fogR = 90 + hh * 2.0f; } else { fogN = 28.0f; fogR = 60.0f; }      /* Battle Royale: mas vision, y mas aun desde el aire */
+    if (brOn) { float hh = fmaxf(0, camY - 3); fogN = 48 + hh * 1.2f; fogR = 72 + hh * 1.6f; } else { fogN = 28.0f; fogR = 60.0f; }      /* Battle Royale: mas vision, y mas aun desde el aire */
     if (inGame) {
         float bob = P.ground ? sinf(P.bob * 2) * 0.035f * clampf(sqrtf(P.vx * P.vx + P.vz * P.vz) / 5, 0, 1) : 0;
         { /* sensacion de movimiento: inclinacion lateral al desplazarse y apertura de campo al correr */
@@ -35780,7 +35784,7 @@ void game_frame(const Pad *pd, float dt) {
     PF(PF_FLOOR);
     for (int i = 0; i < nbox; i++) {
         Box *b = &boxes[i];
-        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ, hr = fmaxf(fmaxf(b->x1 - b->x0, b->z1 - b->z0), b->top - b->bot) * 0.5f, lim = fminf(fogN + fogR, 900.0f) + hr + 8.0f; if (dx * dx + dz * dz > lim * lim) continue; if (camY > 30.0f && hr < fminf((camY - 30.0f) / 60.0f, 8.0f)) continue; }      /* la isla es enorme: solo se dibuja hasta donde la niebla ya lo tapa del todo; asi no se ve aparecer nada de golpe */
+        if (curMap == MAP_ISLAND) { float dx = (b->x0 + b->x1) * .5f - camX, dz = (b->z0 + b->z1) * .5f - camZ, hr = fmaxf(fmaxf(b->x1 - b->x0, b->z1 - b->z0), b->top - b->bot) * 0.5f, lim = fminf(fogN + fogR, 900.0f) + hr + 8.0f; if (dx * dx + dz * dz > lim * lim) continue; if (camY > 30.0f && hr < fminf((camY - 30.0f) / 50.0f, 10.0f)) continue; }      /* la isla es enorme: solo se dibuja hasta donde la niebla ya lo tapa del todo; asi no se ve aparecer nada de golpe */
         if (!sphereVis((b->x0 + b->x1) * .5f, (b->top + b->bot) * .5f, (b->z0 + b->z1) * .5f, sqrtf((b->x1 - b->x0) * (b->x1 - b->x0) * .25f + (b->top - b->bot) * (b->top - b->bot) * .25f + (b->z1 - b->z0) * (b->z1 - b->z0) * .25f))) continue;      /* fuera de la vista: sin proyectar 8 vertices */
         if (ocHidden(b->x0, b->bot, b->z0, b->x1, b->top, b->z1)) continue;
         oboxNC((b->x0 + b->x1) * .5f, (b->top + b->bot) * .5f, (b->z0 + b->z1) * .5f, (b->x1 - b->x0) * .5f, (b->top - b->bot) * .5f, (b->z1 - b->z0) * .5f, 0, b->col);      /* sphereVis ya se probo arriba */
