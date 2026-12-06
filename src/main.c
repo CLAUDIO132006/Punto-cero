@@ -29192,6 +29192,9 @@ static const float DIFF_FOV[] = { 0.82f, 0.95f, 1.08f };
 #define AILOD_MID_R 40.0f     /* hasta esta distancia: IA simplificada; mas lejos: IA espaciada */
 #define AILOD_MID_DT 0.08f    /* segundos entre decisiones a media distancia */
 #define AILOD_FAR_DT 0.25f    /* segundos entre decisiones lejos */
+#define AILOD_NEAR_DT 0.033f  /* cerca y sin combate: ~30 decisiones por segundo (en combate, cada cuadro) */
+#define AILOD_VFAR_R 70.0f    /* mas lejos que esto: una decision cada AILOD_VFAR_DT */
+#define AILOD_VFAR_DT 0.5f
 #define VIS_NEAR_R 1.6f      /* a menos de esto te notan aunque estes detras de ellos */
 #define HEAR_R 20.0f         /* alcance del oido con ruido maximo (disparo); correr = 0,6 */
 #define HEAR_WALL 0.5f       /* una pared entre medias reduce el alcance del oido a la mitad */
@@ -32066,6 +32069,27 @@ static void mpUpdateRemote(float dt) {       /* suaviza al jugador remoto y calc
 /* El bot camina hacia (tx,tz) rodeando paredes: ruta por la cuadricula, atajo directo si el camino esta libre */
 static int aiLodN[3], aiLodShow[3];            /* soldados por nivel de IA (completa/media/lejos) en el ultimo cuadro: se muestra en el HUD como IA */
 static int aiPathBudget, aiCoverBudget;         /* calculos caros permitidos por cuadro: busqueda de caminos (A*) y de cobertura */
+/* Caminos compartidos: cuando varios soldados van al mismo destino (p. ej. todos te buscan a ti), el primero calcula la ruta y los demas se enganchan a ella
+ * (a un waypoint cercano y visible) en vez de lanzar su propia busqueda. Cada ruta vale 1,5 s y el destino puede haberse movido hasta 2 m. */
+typedef struct { short p[48]; int n; float gx, gz; int gl; float t; } PCache;
+static PCache pcache[6]; static int pcN, pcRR; static float aiNow;
+static int pathFromCache(Bot *b, int bl, float tx, float tz, int tl) {
+    for (int c = 0; c < pcN; c++) {
+        const PCache *q = &pcache[c];
+        if (q->gl != tl || aiNow - q->t > 1.5f) continue;
+        float gx = q->gx - tx, gz = q->gz - tz; if (gx * gx + gz * gz > 4.0f) continue;
+        int tries = 0;
+        for (int k = q->n - 1; k >= 0 && tries < 4; k--) {
+            if (q->p[k] / NN != bl) continue;
+            float wx, wz; navCenter(q->p[k], &wx, &wz); float dx = wx - b->x, dz = wz - b->z;
+            if (dx * dx + dz * dz > 9.0f) continue;
+            tries++; if (!walkClearF(b->x, b->z, wx, wz, b->py)) continue;
+            int n = q->n - k; for (int i = 0; i < n; i++) b->path[i] = q->p[k + i];
+            return n;
+        }
+    }
+    return 0;
+}
 static void navSteer(Bot *b, float tx, float tz, int tl, float dt, float *mx, float *mz) {
     float dx = tx - b->x, dz = tz - b->z; int bl = (mapF > 0 && b->py > mapF * 0.5f);
     int climbing = (mapF > 0 && b->py > 0.25f && b->py < mapF - 0.25f);      /* a medio escalon no se replanea: seguiria subiendo o bajando */
@@ -32075,14 +32099,19 @@ static void navSteer(Bot *b, float tx, float tz, int tl, float dt, float *mx, fl
         if (b->dirOk) { float L = sqrtf(dx * dx + dz * dz) + 1e-4f; *mx = dx / L; *mz = dz / L; b->pn = 0; return; }
     } else b->dirOk = 0;
     float gd = (tx - b->pgx) * (tx - b->pgx) + (tz - b->pgz) * (tz - b->pgz);
-    int need = (b->pn <= 0 || b->pi >= b->pn || (!climbing && (gd > 4.0f || b->pgl != tl || b->repT <= 0)));
+    int need = (b->pn <= 0 || b->pi >= b->pn || (!climbing && (gd > (b->lod ? 9.0f : 4.0f) || b->pgl != tl || b->repT <= 0)));
+    if (need) {      /* ruta ya calculada por otro soldado hacia el mismo destino: se reutiliza sin gastar presupuesto */
+        int n = pathFromCache(b, bl, tx, tz, tl);
+        if (n > 0) { b->pn = n; b->pi = 0; b->pgx = tx; b->pgz = tz; b->pgl = tl; b->repT = b->lod ? 5.0f : 3.0f; need = 0; }
+    }
     if (need && aiPathBudget <= 0) {      /* presupuesto de caminos agotado este cuadro: sigue con el que tiene (o va recto) y lo replanea en el siguiente */
         if (b->pn <= 0 || b->pi >= b->pn) { float L = sqrtf(dx * dx + dz * dz) + 1e-4f; *mx = dx / L; *mz = dz / L; return; }
         need = 0;
     }
     if (need) {
         aiPathBudget--;
-        b->pn = navPath(b->x, b->z, bl, tx, tz, tl, b->path, 48); b->pi = 0; b->pgx = tx; b->pgz = tz; b->pgl = tl; b->repT = 2.5f;
+        b->pn = navPath(b->x, b->z, bl, tx, tz, tl, b->path, 48); b->pi = 0; b->pgx = tx; b->pgz = tz; b->pgl = tl; b->repT = b->lod ? 5.0f : 3.0f;
+        if (b->pn > 0) { PCache *q = &pcache[pcRR]; pcRR = (pcRR + 1) % 6; if (pcN < 6) pcN++; q->n = b->pn; for (int i = 0; i < b->pn; i++) q->p[i] = b->path[i]; q->gx = tx; q->gz = tz; q->gl = tl; q->t = aiNow; }
         if (b->pn <= 0) { float L = sqrtf(dx * dx + dz * dz) + 1e-4f; *mx = dx / L; *mz = dz / L; return; }
     }
     int doSkip = !climbing && b->skipT <= 0; if (doSkip) b->skipT = 0.2f;      /* igual: solo 5 veces por segundo y como mucho 10 waypoints hacia adelante */
@@ -32146,7 +32175,7 @@ static int botTgtPick(const Bot *b, int self, int useLos, float ex, float ey, fl
     return best;
 }
 static void updateBots(float dt, int active) {
-    aiPathBudget = 2; aiCoverBudget = 1; aiLodN[0] = aiLodN[1] = aiLodN[2] = 0; aiRuns = 0;
+    aiNow += dt; aiPathBudget = 2; aiCoverBudget = 1; aiLodN[0] = aiLodN[1] = aiLodN[2] = 0; aiRuns = 0;
     int di = S.diff; float ex = P.x + bfLeanOffX, ey = P.y + 1.37f - 0.45f * P.cr, ez = P.z + bfLeanOffZ;
     for (int i = 0; i < nbots; i++) {
         Bot *b = &bots[i];
@@ -32169,12 +32198,12 @@ static void updateBots(float dt, int active) {
         b->lod = lod; aiLodN[lod]++;
         float mx = 0, mz = 0, speed = 0, face = 1e9f;
         if (!b->aiInit) { b->aiInit = 1; b->aiT = 1e3f; } else b->aiT += dt;
-        static const float LOD_DT[3] = { 0.0f, AILOD_MID_DT, AILOD_FAR_DT };
-        if (lod == 0 || b->aiT >= LOD_DT[lod] * (0.85f + 0.03f * (i & 7))) {      /* toca decidir (los escalones por indice evitan que todos decidan en el mismo cuadro) */
+        const float ldt = lod == 0 ? (combat ? 0.0f : AILOD_NEAR_DT) : (lod == 1 ? AILOD_MID_DT : (dist > AILOD_VFAR_R ? AILOD_VFAR_DT : AILOD_FAR_DT));      /* cerca: mas a menudo; lejos: menos */
+        if (ldt <= 0.0f || b->aiT >= ldt * (0.85f + 0.03f * (i & 7))) {      /* toca decidir (los escalones por indice evitan que todos decidan en el mismo cuadro) */
             const float adt = fminf(b->aiT, 0.5f); b->aiT = 0; aiRuns++;
             b->tgT -= adt;
             if (b->tgT <= 0) {      /* reelegir objetivo, prefiriendo al que tiene a la vista */
-                int ntg = botTgtPick(b, i, 1, ex, ey, ez); b->tgT = 0.35f;
+                int ntg = botTgtPick(b, i, lod < 2, ex, ey, ez); b->tgT = lod < 2 ? 0.35f : 0.8f;      /* los lejanos eligen objetivo sin trazar rayos y con menos frecuencia */
                 if (ntg != tg) { tg = ntg; b->lost = 0; }
                 botTgtFill(tg, &T, ex, ey, ez); dx = T.x - b->x; dz = T.z - b->z; dist = sqrtf(dx * dx + dz * dz);
             }
